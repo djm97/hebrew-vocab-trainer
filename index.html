@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#264653" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="שָׁלֹשׁ" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png" />
+  <title>שָׁלֹשׁ בַּיּוֹם — Daily Hebrew Vocab Trainer</title>
+  <meta name="description" content="Learn 3 Hebrew words a day from your personal Parashah, Sifsei Chaim, and Work vocabulary with spaced repetition." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700&family=Heebo:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <button class="brand" id="brandHomeBtn" type="button" aria-label="Go to Today">
+          <span class="brand-he" dir="rtl">שָׁלֹשׁ בַּיּוֹם</span>
+          <span class="brand-sub">Daily Hebrew</span>
+        </button>
+
+        <nav class="nav-tabs" aria-label="Primary">
+          <button class="nav-tab active" data-view="today" type="button">
+            <span class="nav-icon" aria-hidden="true">◉</span>
+            <span>Today</span>
+          </button>
+          <button class="nav-tab" data-view="library" type="button">
+            <span class="nav-icon" aria-hidden="true">▤</span>
+            <span>Library</span>
+            <span class="nav-count" id="navLibraryCount">0</span>
+          </button>
+          <button class="nav-tab" data-view="settings" type="button">
+            <span class="nav-icon" aria-hidden="true">⚙</span>
+            <span>Settings</span>
+          </button>
+        </nav>
+
+        <div class="topbar-controls">
+          <button class="toggle-pill" id="toggleNiqqudBtn" type="button" title="Toggle niqqud vowels (Shortcut: N)">
+            <span class="pill-he" dir="rtl">נִקּוּד</span>
+          </button>
+          <button class="toggle-pill" id="toggleTranslitBtn" type="button" title="Toggle transliteration (Shortcut: T)">
+            <span class="pill-en">abc</span>
+          </button>
+          <button class="icon-btn" id="toggleThemeBtn" type="button" title="Toggle dark/light theme" aria-label="Toggle theme">
+            <span id="themeIcon">☾</span>
+          </button>
+          <div class="streak-badge" id="streakBadge" title="Current daily streak">
+            <span class="streak-dot" aria-hidden="true">◆</span>
+            <span id="streakCount">0</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Views -->
+    <main class="main-content">
+      <!-- ==================== TODAY VIEW ==================== -->
+      <section class="view active" id="view-today" aria-label="Today">
+        <div class="hero-card">
+          <div class="hero-left">
+            <div class="hero-eyebrow" id="todayDateLabel">Loading date…</div>
+            <h1 class="hero-title" id="heroTitle">Ready for today’s 3 words?</h1>
+            <p class="hero-subtitle" id="heroSubtitle">
+              Short daily practice with spaced repetition so words stick from Parashah, Sifsei Chaim, and work.
+            </p>
+            <div class="hero-actions">
+              <button class="btn btn-primary btn-lg" id="startDailyBtn" type="button">
+                Start Daily Session
+              </button>
+              <button class="btn btn-secondary btn-lg" id="startQuizBtn" type="button">
+                Quiz Mode
+              </button>
+              <button class="btn btn-ghost btn-lg hidden" id="learnMoreBtn" type="button">
+                + Learn 3 More
+              </button>
+            </div>
+          </div>
+
+          <div class="hero-right">
+            <div class="goal-ring-wrap">
+              <svg class="goal-ring" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="goal-ring-bg" cx="60" cy="60" r="50" />
+                <circle class="goal-ring-fg" id="goalRingFg" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16" />
+              </svg>
+              <div class="goal-ring-center">
+                <div class="goal-ring-num" id="goalRingNum">0/3</div>
+                <div class="goal-ring-label">new today</div>
+              </div>
+            </div>
+            <div class="goal-mini-meta" id="goalMiniMeta">0 reviews due</div>
+          </div>
+        </div>
+
+        <!-- Category Filter Strip -->
+        <div class="filter-strip-wrap">
+          <div class="filter-strip" id="todayCategoryFilter" role="tablist" aria-label="Category filter"></div>
+        </div>
+
+        <!-- Today's Daily Words Preview -->
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Today’s New Words</h2>
+            <p class="section-sub" id="todayQueueSubtitle">Picked from your unlearned collection</p>
+          </div>
+          <div class="section-actions">
+            <button class="btn btn-sm btn-ghost" id="shuffleTodayBtn" type="button" title="Swap unstarted words">
+              ↻ Swap unstarted
+            </button>
+          </div>
+        </div>
+        <div class="daily-grid" id="dailyWordsGrid"></div>
+
+        <!-- Stats Row -->
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">Learned</div>
+            <div class="stat-value" id="statLearned">0</div>
+            <div class="stat-foot" id="statLearnedFoot">of 0 words</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Mastered</div>
+            <div class="stat-value stat-sage" id="statMastered">0</div>
+            <div class="stat-foot">interval ≥ 21 days</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Due Review</div>
+            <div class="stat-value stat-terracotta" id="statDue">0</div>
+            <div class="stat-foot" id="statDueFoot">all caught up</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">14-Day Rhythm</div>
+            <div class="heatmap" id="activityHeatmap" aria-label="Last 14 days activity"></div>
+            <div class="stat-foot" id="statStreakFoot">Start your streak today</div>
+          </div>
+        </div>
+
+        <!-- Category Progress Breakdown -->
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Progress by Collection</h2>
+            <p class="section-sub">Click any collection to focus Today’s queue on it</p>
+          </div>
+        </div>
+        <div class="category-progress-grid" id="categoryProgressGrid"></div>
+      </section>
+
+      <!-- ==================== STUDY VIEW ==================== -->
+      <section class="view" id="view-study" aria-label="Study session">
+        <div class="study-shell">
+          <div class="study-topbar">
+            <button class="btn btn-ghost btn-sm" id="exitStudyBtn" type="button">
+              ← Back
+            </button>
+
+            <div class="study-progress-wrap">
+              <div class="study-progress-bar">
+                <div class="study-progress-fill" id="studyProgressFill"></div>
+              </div>
+              <span class="study-progress-text" id="studyProgressText">1 / 3</span>
+            </div>
+
+            <div class="mode-segmented" role="group" aria-label="Study mode">
+              <button class="mode-btn active" data-mode="flashcard" type="button">Flashcard</button>
+              <button class="mode-btn" data-mode="quiz" type="button">Quiz</button>
+            </div>
+          </div>
+
+          <div class="study-stage" id="studyStage">
+            <!-- Populated dynamically -->
+          </div>
+
+          <div class="study-shortcuts" id="studyShortcuts">
+            <span><kbd>Space</kbd> Flip</span>
+            <span><kbd>1</kbd>–<kbd>4</kbd> Rate</span>
+            <span><kbd>H</kbd> Root hint</span>
+            <span><kbd>N</kbd> Niqqud</span>
+            <span><kbd>T</kbd> Translit</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== LIBRARY VIEW ==================== -->
+      <section class="view" id="view-library" aria-label="Vocabulary library">
+        <div class="library-header">
+          <div>
+            <h1 class="page-title">Vocabulary Library</h1>
+            <p class="page-sub" id="libraryCountSub">All words imported from your Google Doc plus your custom additions.</p>
+          </div>
+          <button class="btn btn-primary" id="addWordBtn" type="button">+ Add Word</button>
+        </div>
+
+        <div class="library-toolbar">
+          <div class="search-wrap">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              id="librarySearch"
+              class="search-input"
+              placeholder="Search Hebrew (with or without niqqud), English, root, source…"
+              autocomplete="off"
+            />
+          </div>
+
+          <select id="libraryCategorySelect" class="select-input" aria-label="Filter by category">
+            <option value="all">All categories</option>
+          </select>
+
+          <select id="libraryStatusSelect" class="select-input" aria-label="Filter by status">
+            <option value="all">All statuses</option>
+            <option value="new">New</option>
+            <option value="learning">Learning</option>
+            <option value="due">Due for review</option>
+            <option value="mastered">Mastered</option>
+          </select>
+
+          <select id="librarySortSelect" class="select-input" aria-label="Sort words">
+            <option value="default">Doc order</option>
+            <option value="hebrew">Hebrew (א–ת)</option>
+            <option value="english">English (A–Z)</option>
+            <option value="due">Next review</option>
+            <option value="recent">Recently added</option>
+          </select>
+        </div>
+
+        <div class="library-list" id="libraryList"></div>
+      </section>
+
+      <!-- ==================== SETTINGS VIEW ==================== -->
+      <section class="view" id="view-settings" aria-label="Settings">
+        <div class="settings-shell">
+          <h1 class="page-title">Settings & Data</h1>
+          <p class="page-sub">All progress and custom words are saved automatically in this browser.</p>
+
+          <div class="settings-card">
+            <h2 class="settings-card-title">Daily Goal & Study Preferences</h2>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">New words per day</div>
+                <div class="setting-desc">How many fresh words are queued in your daily ritual.</div>
+              </div>
+              <div class="stepper">
+                <button class="stepper-btn" id="goalMinusBtn" type="button" aria-label="Decrease">−</button>
+                <span class="stepper-val" id="settingDailyGoal">3</span>
+                <button class="stepper-btn" id="goalPlusBtn" type="button" aria-label="Increase">+</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Show niqqud (vowel marks)</div>
+                <div class="setting-desc">Turn off to practice reading real unpointed Israeli Hebrew.</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="settingNiqqud" />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Show transliteration on front</div>
+                <div class="setting-desc">Display pronunciation hints before flipping flashcards.</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="settingTranslit" />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Quiz direction</div>
+                <div class="setting-desc">Choose how multiple-choice quiz questions are prompted.</div>
+              </div>
+              <select id="settingQuizDir" class="select-input">
+                <option value="mixed">Mixed (HE↔EN)</option>
+                <option value="he-en">Hebrew → English</option>
+                <option value="en-he">English → Hebrew</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Dark mode</div>
+                <div class="setting-desc">Warm low-glare reading theme for evening study.</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="settingDark" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h2 class="settings-card-title">Backup & Export</h2>
+            <p class="setting-desc" style="margin-bottom: 14px;">
+              Export a JSON snapshot anytime to back up your streak, review intervals, and custom words — or export CSV for Anki/Sheets.
+            </p>
+            <div class="settings-btn-row">
+              <button class="btn btn-secondary" id="exportJsonBtn" type="button">↓ Export Backup (JSON)</button>
+              <button class="btn btn-secondary" id="importJsonBtn" type="button">↑ Import Backup (JSON)</button>
+              <button class="btn btn-ghost" id="exportCsvBtn" type="button">↓ Export CSV</button>
+              <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
+            </div>
+          </div>
+
+          <div class="settings-card danger-card">
+            <h2 class="settings-card-title">Reset Options</h2>
+            <div class="settings-btn-row">
+              <button class="btn btn-danger-outline" id="resetProgressBtn" type="button">Reset Review Progress</button>
+              <button class="btn btn-danger-outline" id="resetAllBtn" type="button">Reset Everything to Doc Defaults</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Add / Edit Word Modal -->
+  <div class="modal-backdrop hidden" id="wordModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="wordModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 class="modal-title" id="wordModalTitle">Add Word</h2>
+        <button class="icon-btn" id="closeWordModalBtn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="wordForm" class="modal-form">
+        <input type="hidden" id="wfId" />
+
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label for="wfHebrew">Hebrew word / phrase *</label>
+            <input type="text" id="wfHebrew" dir="rtl" class="text-input he-input" required placeholder="e.g. תַּקְצִיב" />
+          </div>
+          <div class="form-field">
+            <label for="wfTranslit">Transliteration</label>
+            <input type="text" id="wfTranslit" class="text-input" placeholder="e.g. taktziv" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="wfEnglish">English meaning *</label>
+          <input type="text" id="wfEnglish" class="text-input" required placeholder="e.g. budget" />
+        </div>
+
+        <div class="form-row three-col">
+          <div class="form-field">
+            <label for="wfCategory">Category *</label>
+            <select id="wfCategory" class="select-input" required></select>
+          </div>
+          <div class="form-field">
+            <label for="wfSource">Source / Parashah</label>
+            <input type="text" id="wfSource" class="text-input" placeholder="e.g. Vayetze" />
+          </div>
+          <div class="form-field">
+            <label for="wfRoot">Root (שֹׁרֶשׁ)</label>
+            <input type="text" id="wfRoot" dir="rtl" class="text-input he-input" placeholder="ק-צ-ב" />
+          </div>
+        </div>
+
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label for="wfPos">Part of speech</label>
+            <select id="wfPos" class="select-input">
+              <option value="noun">Noun</option>
+              <option value="verb">Verb</option>
+              <option value="adj">Adjective</option>
+              <option value="adv">Adverb</option>
+              <option value="phrase">Phrase</option>
+              <option value="idiom">Idiom</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="wfNote">Note / nuance</label>
+            <input type="text" id="wfNote" class="text-input" placeholder="Confusable pair, grammar tip…" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="wfExampleHe">Example sentence (Hebrew)</label>
+          <input type="text" id="wfExampleHe" dir="rtl" class="text-input he-input" placeholder="Optional example sentence" />
+        </div>
+
+        <div class="form-field">
+          <label for="wfExampleEn">Example translation (English)</label>
+          <input type="text" id="wfExampleEn" class="text-input" placeholder="Optional English translation" />
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn btn-ghost" id="cancelWordModalBtn" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit" id="saveWordBtn">Save Word</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="vocab-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
