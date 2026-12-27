@@ -1,0 +1,1608 @@
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'shalosh_bayom_v1';
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const MASTERED_INTERVAL_DAYS = 21;
+
+  // ---------- Helpers ----------
+  function todayKey(offsetDays = 0) {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    if (offsetDays) d.setDate(d.getDate() + offsetDays);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function formatPrettyDate() {
+    return new Date().toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+    });
+  }
+
+  function stripNiqqud(str) {
+    if (!str) return '';
+    // Removes Hebrew cantillation marks and vowel points (U+0591–U+05C7)
+    return str.replace(/[\u0591-\u05C7]/g, '');
+  }
+
+  function displayHe(str) {
+    return state.settings.showNiqqud ? (str || '') : stripNiqqud(str || '');
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function categoryMeta(catId) {
+    return window.VOCAB_CATEGORIES.find(c => c.id === catId) || {
+      id: catId,
+      label: catId,
+      he: '',
+      color: '#264653',
+    };
+  }
+
+  function catPillClass(catId) {
+    if (catId === 'Parashah') return 'cat-parashah';
+    if (catId === 'Sifsei Chaim') return 'cat-sifsei';
+    if (catId === 'Work & Tech') return 'cat-work';
+    return 'cat-general';
+  }
+
+  function uid(prefix = 'custom') {
+    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  // ---------- Default State & Persistence ----------
+  function defaultState() {
+    return {
+      version: 1,
+      words: JSON.parse(JSON.stringify(window.INITIAL_VOCAB || [])),
+      srs: {}, // wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
+      deletedIds: [],
+      settings: {
+        dailyGoal: 3,
+        showNiqqud: true,
+        showTranslit: false,
+        quizDirection: 'mixed', // 'mixed' | 'he-en' | 'en-he'
+        theme: 'light',
+      },
+      ui: {
+        selectedCategory: 'all',
+      },
+      daily: {
+        date: todayKey(),
+        plannedIds: [], // IDs queued for today
+        introducedIds: [], // New words first studied today
+      },
+      activity: {}, // 'YYYY-MM-DD' -> { reviews: number, newWords: number }
+    };
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultState();
+      const parsed = JSON.parse(raw);
+      const base = defaultState();
+      const deletedSet = new Set(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []);
+      let words = Array.isArray(parsed.words) && parsed.words.length ? [...parsed.words] : base.words;
+
+      // Auto-merge newly added default words and refresh notes on existing defaults
+      const byId = new Map(words.map(w => [w.id, w]));
+      const newDefaults = [];
+      for (const def of base.words) {
+        if (deletedSet.has(def.id)) continue;
+        if (!byId.has(def.id)) {
+          newDefaults.push(def);
+        } else {
+          // Keep user edits intact; only fill in a new note if the existing word has none
+          const cur = byId.get(def.id);
+          if (!cur.note && def.note) cur.note = def.note;
+        }
+      }
+      if (newDefaults.length) {
+        words = [...words, ...newDefaults];
+      }
+
+      return {
+        ...base,
+        ...parsed,
+        settings: { ...base.settings, ...(parsed.settings || {}) },
+        ui: { ...base.ui, ...(parsed.ui || {}) },
+        daily: { ...base.daily, ...(parsed.daily || {}) },
+        srs: parsed.srs || {},
+        activity: parsed.activity || {},
+        deletedIds: [...deletedSet],
+        words,
+      };
+    } catch {
+      return defaultState();
+    }
+  }
+
+  let state = loadState();
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      showToast('Could not save to browser storage');
+    }
+  }
+
+  // ---------- SM-2 Spaced Repetition Engine ----------
+  function getSrs(wordId) {
+    return state.srs[wordId] || null;
+  }
+
+  function wordStatus(wordId) {
+    const rec = getSrs(wordId);
+    if (!rec || rec.reps === 0 && !rec.lastReviewed) return 'new';
+    const now = Date.now();
+    if (rec.interval >= MASTERED_INTERVAL_DAYS && rec.due > now) return 'mastered';
+    if (rec.due <= now) return 'due';
+    return 'learning';
+  }
+
+  function isDue(wordId) {
+    const rec = getSrs(wordId);
+    return !!(rec && rec.lastReviewed && rec.due <= Date.now());
+  }
+
+  /**
+   * Computes next SM-2 scheduling state for rating 1..4
+   * 1 = Again, 2 = Hard, 3 = Good, 4 = Easy
+   */
+  function computeNextSrs(current, rating) {
+    const now = Date.now();
+    const rec = current
+      ? { ...current }
+      : { reps: 0, interval: 0, ease: 2.5, due: now, lapses: 0, lastReviewed: null, introducedOn: todayKey() };
+
+    let { reps, interval, ease, lapses } = rec;
+
+    if (rating === 1) {
+      // Again: lapse / re-learn soon (10 minutes)
+      reps = 0;
+      interval = 0;
+      lapses = (lapses || 0) + 1;
+      ease = Math.max(1.3, Number((ease - 0.2).toFixed(2)));
+      return {
+        ...rec,
+        reps,
+        interval,
+        ease,
+        lapses,
+        due: now + 10 * 60 * 1000,
+        lastReviewed: now,
+        introducedOn: rec.introducedOn || todayKey(),
+      };
+    }
+
+    if (reps === 0) {
+      if (rating === 2) interval = 1;
+      else if (rating === 3) interval = 1;
+      else interval = 4; // Easy
+    } else if (reps === 1) {
+      if (rating === 2) interval = 2;
+      else if (rating === 3) interval = 3;
+      else interval = 6;
+    } else {
+      if (rating === 2) interval = Math.max(interval + 1, Math.round(interval * 1.2));
+      else if (rating === 3) interval = Math.max(interval + 1, Math.round(interval * ease));
+      else interval = Math.max(interval + 2, Math.round(interval * ease * 1.3));
+    }
+
+    reps += 1;
+    if (rating === 2) ease = Math.max(1.3, Number((ease - 0.14).toFixed(2)));
+    else if (rating === 4) ease = Math.min(3.2, Number((ease + 0.15).toFixed(2)));
+    else ease = Math.max(1.3, Number(ease.toFixed(2)));
+
+    return {
+      ...rec,
+      reps,
+      interval,
+      ease,
+      lapses,
+      due: now + interval * DAY_MS,
+      lastReviewed: now,
+      introducedOn: rec.introducedOn || todayKey(),
+    };
+  }
+
+  function formatIntervalPreview(current, rating) {
+    if (rating === 1) return '< 10m';
+    const next = computeNextSrs(current, rating);
+    const d = next.interval;
+    if (d === 1) return '1d';
+    if (d < 30) return `${d}d`;
+    const mo = (d / 30).toFixed(d >= 60 ? 0 : 1);
+    return `${mo}mo`;
+  }
+
+  function formatWordInterval(wordId) {
+    const rec = getSrs(wordId);
+    if (!rec || !rec.lastReviewed) return '';
+    if (rec.interval === 0) return '< 10m';
+    const diffDays = Math.ceil((rec.due - Date.now()) / DAY_MS);
+    if (diffDays <= 0) return 'due now';
+    if (diffDays === 1) return 'in 1d';
+    if (diffDays < 30) return `in ${diffDays}d`;
+    return `in ${Math.round(diffDays / 30)}mo`;
+  }
+
+  function recordActivity(isNew) {
+    const key = todayKey();
+    if (!state.activity[key]) state.activity[key] = { reviews: 0, newWords: 0 };
+    state.activity[key].reviews += 1;
+    if (isNew) state.activity[key].newWords += 1;
+  }
+
+  function applyRating(wordId, rating) {
+    const existing = getSrs(wordId);
+    const wasNew = !existing || !existing.lastReviewed;
+    state.srs[wordId] = computeNextSrs(existing, rating);
+    recordActivity(wasNew);
+    if (wasNew && !state.daily.introducedIds.includes(wordId)) {
+      state.daily.introducedIds.push(wordId);
+    }
+    saveState();
+    updateStreakBadge();
+  }
+
+  // ---------- Streak Calculation ----------
+  function computeStreak() {
+    let streak = 0;
+    const today = todayKey();
+    const hasToday = (state.activity[today]?.reviews || 0) > 0;
+    let offset = hasToday ? 0 : -1;
+    while (true) {
+      const k = todayKey(offset);
+      if ((state.activity[k]?.reviews || 0) > 0) {
+        streak += 1;
+        offset -= 1;
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  // ---------- Daily Queue Management ----------
+  function wordById(id) {
+    return state.words.find(w => w.id === id) || null;
+  }
+
+  function filteredWordsByCategory(catId = state.ui.selectedCategory) {
+    if (!catId || catId === 'all') return state.words;
+    return state.words.filter(w => w.category === catId);
+  }
+
+  function ensureDailyQueue(forceRebuild = false) {
+    const today = todayKey();
+    if (state.daily.date !== today) {
+      state.daily = {
+        date: today,
+        plannedIds: [],
+        introducedIds: [],
+      };
+    }
+
+    // Remove any IDs that no longer exist
+    state.daily.plannedIds = state.daily.plannedIds.filter(id => !!wordById(id));
+    state.daily.introducedIds = state.daily.introducedIds.filter(id => !!wordById(id));
+
+    const goal = state.settings.dailyGoal;
+    const cat = state.ui.selectedCategory;
+    const pool = filteredWordsByCategory(cat);
+
+    // Keep words that were already introduced today
+    const keepIntroduced = state.daily.introducedIds.filter(id => {
+      const w = wordById(id);
+      return w && (cat === 'all' || w.category === cat);
+    });
+
+    // Existing planned words matching category & still unlearned
+    const keepUnstarted = forceRebuild
+      ? []
+      : state.daily.plannedIds.filter(id => {
+          const w = wordById(id);
+          return w && (cat === 'all' || w.category === cat) && !keepIntroduced.includes(id) && wordStatus(id) === 'new';
+        });
+
+    const chosen = [...new Set([...keepIntroduced, ...keepUnstarted])];
+    const targetCount = Math.max(goal, keepIntroduced.length);
+
+    if (chosen.length < targetCount) {
+      // Pick fresh unlearned words, balancing slightly across categories when 'all'
+      const candidates = pool.filter(w => wordStatus(w.id) === 'new' && !chosen.includes(w.id));
+      if (cat === 'all') {
+        const picked = pickBalancedNewWords(candidates, targetCount - chosen.length);
+        chosen.push(...picked.map(w => w.id));
+      } else {
+        chosen.push(...candidates.slice(0, targetCount - chosen.length).map(w => w.id));
+      }
+    }
+
+    state.daily.plannedIds = [...new Set([...keepIntroduced, ...chosen.slice(0, targetCount)])];
+    saveState();
+    return state.daily.plannedIds.map(wordById).filter(Boolean);
+  }
+
+  function pickBalancedNewWords(candidates, count) {
+    if (candidates.length <= count) return candidates;
+    const buckets = {};
+    for (const c of candidates) {
+      if (!buckets[c.category]) buckets[c.category] = [];
+      buckets[c.category].push(c);
+    }
+    const order = Object.keys(buckets);
+    const out = [];
+    let i = 0;
+    while (out.length < count) {
+      let added = false;
+      for (const cat of order) {
+        if (buckets[cat].length && out.length < count) {
+          out.push(buckets[cat].shift());
+          added = true;
+        }
+      }
+      if (!added || i++ > 100) break;
+    }
+    return out;
+  }
+
+  function swapUnstartedTodayWords() {
+    const todayIds = new Set(state.daily.plannedIds);
+    const introduced = state.daily.introducedIds.filter(id => !!wordById(id));
+    const cat = state.ui.selectedCategory;
+    const pool = filteredWordsByCategory(cat).filter(
+      w => wordStatus(w.id) === 'new' && !introduced.includes(w.id) && !todayIds.has(w.id)
+    );
+    const needed = Math.max(0, state.settings.dailyGoal - introduced.length);
+    if (pool.length === 0) {
+      showToast('No other new words left in this collection.');
+      return;
+    }
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    const replacement = shuffled.slice(0, needed).map(w => w.id);
+    state.daily.plannedIds = [...introduced, ...replacement];
+    saveState();
+    renderTodayView();
+    showToast('Swapped unstarted words.');
+  }
+
+  function getDueWords(catId = state.ui.selectedCategory) {
+    return filteredWordsByCategory(catId)
+      .filter(w => isDue(w.id))
+      .sort((a, b) => (getSrs(a.id)?.due || 0) - (getSrs(b.id)?.due || 0));
+  }
+
+  // ---------- Active Study Session ----------
+  let session = {
+    active: false,
+    mode: 'flashcard', // 'flashcard' | 'quiz'
+    queue: [], // [{ id, kind: 'new' | 'review' | 'requeue' }]
+    initialTotal: 0,
+    completedCount: 0,
+    correctCount: 0,
+    ratedCount: 0,
+    newDoneCount: 0,
+    flipped: false,
+    showRootHint: false,
+    showContextHint: false,
+    quizState: null, // { direction, options, selectedId, answered, wasCorrect }
+    startedAt: 0,
+  };
+
+  function startSession({ mode = 'flashcard', customItems = null, extraNew = false } = {}) {
+    let items = [];
+
+    if (customItems && customItems.length) {
+      items = customItems;
+    } else if (extraNew) {
+      const cat = state.ui.selectedCategory;
+      const newPool = filteredWordsByCategory(cat).filter(
+        w => wordStatus(w.id) === 'new' && !state.daily.introducedIds.includes(w.id)
+      );
+      if (!newPool.length) {
+        showToast('No more new words in this collection!');
+        return;
+      }
+      const picked = cat === 'all'
+        ? pickBalancedNewWords(newPool, state.settings.dailyGoal)
+        : newPool.slice(0, state.settings.dailyGoal);
+      picked.forEach(w => {
+        if (!state.daily.plannedIds.includes(w.id)) state.daily.plannedIds.push(w.id);
+      });
+      saveState();
+      items = picked.map(w => ({ id: w.id, kind: 'new' }));
+    } else {
+      const todayList = ensureDailyQueue();
+      const unlearnedToday = todayList.filter(w => !state.daily.introducedIds.includes(w.id));
+      const dueList = getDueWords();
+
+      items = [
+        ...unlearnedToday.map(w => ({ id: w.id, kind: 'new' })),
+        ...dueList
+          .filter(w => !unlearnedToday.some(u => u.id === w.id))
+          .map(w => ({ id: w.id, kind: 'review' })),
+      ];
+
+      // If everything today is already done, let them practice today's words again!
+      if (!items.length && todayList.length) {
+        items = todayList.map(w => ({ id: w.id, kind: 'review' }));
+      }
+    }
+
+    if (!items.length) {
+      showToast('Nothing to study right now — add words in the Library!');
+      return;
+    }
+
+    session = {
+      active: true,
+      mode,
+      queue: items,
+      initialTotal: items.length,
+      completedCount: 0,
+      correctCount: 0,
+      ratedCount: 0,
+      newDoneCount: 0,
+      flipped: false,
+      showRootHint: false,
+      showContextHint: false,
+      quizState: null,
+      startedAt: Date.now(),
+    };
+
+    prepareCurrentItem();
+    switchView('study');
+    renderStudyView();
+  }
+
+  function currentSessionItem() {
+    return session.queue[0] || null;
+  }
+
+  function prepareCurrentItem() {
+    session.flipped = false;
+    session.showRootHint = false;
+    session.showContextHint = false;
+    session.quizState = null;
+
+    const item = currentSessionItem();
+    if (!item) return;
+    if (session.mode === 'quiz') {
+      session.quizState = buildQuizQuestion(wordById(item.id));
+    }
+  }
+
+  function buildQuizQuestion(target) {
+    if (!target) return null;
+    const pref = state.settings.quizDirection;
+    const direction = pref === 'mixed'
+      ? (Math.random() < 0.5 ? 'he-en' : 'en-he')
+      : pref;
+
+    // Pick smart distractors: prefer same category & part of speech
+    const others = state.words.filter(w => w.id !== target.id);
+    const sameCatPos = others.filter(w => w.category === target.category && w.pos === target.pos);
+    const sameCat = others.filter(w => w.category === target.category && w.pos !== target.pos);
+    const rest = others.filter(w => w.category !== target.category);
+
+    const shuffle = arr => [...arr].sort(() => Math.random() - 0.5);
+    const candidates = [...shuffle(sameCatPos), ...shuffle(sameCat), ...shuffle(rest)];
+    const distractors = [];
+    const usedLabels = new Set([direction === 'he-en' ? target.english.toLowerCase() : stripNiqqud(target.hebrew)]);
+
+    for (const c of candidates) {
+      const key = direction === 'he-en' ? c.english.toLowerCase() : stripNiqqud(c.hebrew);
+      if (!usedLabels.has(key)) {
+        usedLabels.add(key);
+        distractors.push(c);
+      }
+      if (distractors.length === 3) break;
+    }
+
+    const options = shuffle([target, ...distractors]);
+    return {
+      direction,
+      options,
+      selectedId: null,
+      answered: false,
+      wasCorrect: false,
+    };
+  }
+
+  function handleRateCard(rating) {
+    const item = currentSessionItem();
+    if (!item) return;
+
+    const wasNew = wordStatus(item.id) === 'new';
+    applyRating(item.id, rating);
+
+    session.ratedCount += 1;
+    if (rating >= 3) session.correctCount += 1;
+
+    session.queue.shift();
+
+    if (rating === 1) {
+      // Re-queue inside this session so the user actually learns it
+      const insertAt = Math.min(session.queue.length, 2);
+      session.queue.splice(insertAt, 0, { id: item.id, kind: 'requeue' });
+      showToast('Re-queued for another try shortly.');
+    } else {
+      session.completedCount += 1;
+      if (wasNew) session.newDoneCount += 1;
+    }
+
+    prepareCurrentItem();
+    renderStudyView();
+  }
+
+  function handleQuizAnswer(optionId) {
+    const item = currentSessionItem();
+    if (!item || !session.quizState || session.quizState.answered) return;
+    const isCorrect = optionId === item.id;
+    session.quizState.selectedId = optionId;
+    session.quizState.answered = true;
+    session.quizState.wasCorrect = isCorrect;
+
+    const wasNew = wordStatus(item.id) === 'new';
+    applyRating(item.id, isCorrect ? 3 : 1);
+
+    session.ratedCount += 1;
+    if (isCorrect) {
+      session.correctCount += 1;
+      if (wasNew) session.newDoneCount += 1;
+    }
+
+    renderStudyView();
+  }
+
+  function advanceQuizNext() {
+    const item = currentSessionItem();
+    if (!item || !session.quizState?.answered) return;
+    const isCorrect = session.quizState.wasCorrect;
+    session.queue.shift();
+    if (!isCorrect) {
+      const insertAt = Math.min(session.queue.length, 2);
+      session.queue.splice(insertAt, 0, { id: item.id, kind: 'requeue' });
+    } else {
+      session.completedCount += 1;
+    }
+    prepareCurrentItem();
+    renderStudyView();
+  }
+
+  // ---------- View Navigation ----------
+  let activeView = 'today';
+
+  function switchView(viewName) {
+    activeView = viewName;
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    const target = document.getElementById(`view-${viewName}`);
+    if (target) target.classList.add('active');
+
+    document.querySelectorAll('.nav-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.view === viewName);
+    });
+
+    if (viewName === 'today') {
+      session.active = false;
+      renderTodayView();
+    } else if (viewName === 'library') {
+      session.active = false;
+      renderLibraryView();
+    } else if (viewName === 'settings') {
+      session.active = false;
+      renderSettingsView();
+    }
+
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  // ---------- Global Display Toggles ----------
+  function syncHeaderToggles() {
+    document.documentElement.setAttribute('data-theme', state.settings.theme);
+    document.getElementById('toggleNiqqudBtn').classList.toggle('active', state.settings.showNiqqud);
+    document.getElementById('toggleTranslitBtn').classList.toggle('active', state.settings.showTranslit);
+    document.getElementById('themeIcon').textContent = state.settings.theme === 'dark' ? '☀' : '☾';
+    document.getElementById('navLibraryCount').textContent = state.words.length;
+    updateStreakBadge();
+  }
+
+  function updateStreakBadge() {
+    document.getElementById('streakCount').textContent = computeStreak();
+  }
+
+  // ---------- Render: Today View ----------
+  function renderTodayView() {
+    const todayWords = ensureDailyQueue();
+    const dueWords = getDueWords();
+    const goal = state.settings.dailyGoal;
+    const cat = state.ui.selectedCategory;
+
+    const doneTodayCount = state.daily.introducedIds.length;
+    const unstartedToday = todayWords.filter(w => !state.daily.introducedIds.includes(w.id));
+    const goalMet = doneTodayCount >= goal;
+
+    // Hero text
+    document.getElementById('todayDateLabel').textContent = formatPrettyDate();
+    if (goalMet && dueWords.length === 0) {
+      document.getElementById('heroTitle').textContent = `Daily goal complete! ${doneTodayCount} words learned today.`;
+      document.getElementById('heroSubtitle').textContent = 'Great rhythm. Come back tomorrow for fresh words, or learn another batch right now.';
+    } else if (goalMet && dueWords.length > 0) {
+      document.getElementById('heroTitle').textContent = `${doneTodayCount} new words done · ${dueWords.length} review${dueWords.length === 1 ? '' : 's'} due`;
+      document.getElementById('heroSubtitle').textContent = 'You hit your daily new-word goal! Knock out a quick spaced-repetition review to lock them in.';
+    } else {
+      const rem = Math.max(0, unstartedToday.length);
+      document.getElementById('heroTitle').textContent =
+        rem > 0
+          ? `Ready for today’s ${rem} word${rem === 1 ? '' : 's'}?`
+          : `Ready for your daily Hebrew practice?`;
+      document.getElementById('heroSubtitle').textContent =
+        dueWords.length > 0
+          ? `${rem} new word${rem === 1 ? '' : 's'} queued plus ${dueWords.length} due review${dueWords.length === 1 ? '' : 's'} from earlier days.`
+          : 'Short daily practice with spaced repetition so words stick from Parashah, Sifsei Chaim, and work.';
+    }
+
+    // Ring
+    const pct = Math.min(1, doneTodayCount / Math.max(1, goal));
+    const circ = 314.16;
+    document.getElementById('goalRingFg').style.strokeDashoffset = String(circ * (1 - pct));
+    document.getElementById('goalRingNum').textContent = `${doneTodayCount}/${goal}`;
+    document.getElementById('goalMiniMeta').textContent =
+      dueWords.length > 0 ? `${dueWords.length} review${dueWords.length === 1 ? '' : 's'} due` : 'No reviews due';
+
+    // CTA buttons
+    const startBtn = document.getElementById('startDailyBtn');
+    const learnMoreBtn = document.getElementById('learnMoreBtn');
+    if (unstartedToday.length > 0 && dueWords.length > 0) {
+      startBtn.textContent = `Start Session (${unstartedToday.length + dueWords.length})`;
+    } else if (unstartedToday.length > 0) {
+      startBtn.textContent = `Learn Today’s ${unstartedToday.length} Word${unstartedToday.length === 1 ? '' : 's'}`;
+    } else if (dueWords.length > 0) {
+      startBtn.textContent = `Review Due (${dueWords.length})`;
+    } else {
+      startBtn.textContent = 'Practice Today’s Words';
+    }
+
+    const moreAvailable = filteredWordsByCategory(cat).some(
+      w => wordStatus(w.id) === 'new' && !state.daily.introducedIds.includes(w.id)
+    );
+    learnMoreBtn.classList.toggle('hidden', !(goalMet && moreAvailable));
+    learnMoreBtn.textContent = `+ Learn ${goal} More`;
+
+    // Category Filter Strip
+    const filterStrip = document.getElementById('todayCategoryFilter');
+    const allCount = state.words.length;
+    const chips = [
+      { id: 'all', label: 'All Collections', count: allCount, color: 'var(--primary)' },
+      ...window.VOCAB_CATEGORIES.map(c => ({
+        id: c.id,
+        label: c.label,
+        count: state.words.filter(w => w.category === c.id).length,
+        color: c.color,
+      })),
+    ];
+
+    filterStrip.innerHTML = chips.map(ch => `
+      <button type="button" class="filter-chip ${cat === ch.id ? 'active' : ''}" data-cat="${escapeHtml(ch.id)}">
+        <span class="chip-dot" style="background:${ch.id === cat ? 'currentColor' : ch.color}"></span>
+        <span>${escapeHtml(ch.label)}</span>
+        <span class="chip-count">${ch.count}</span>
+      </button>
+    `).join('');
+
+    filterStrip.querySelectorAll('.filter-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.ui.selectedCategory = btn.dataset.cat;
+        saveState();
+        renderTodayView();
+      });
+    });
+
+    // Today's Preview Cards
+    const grid = document.getElementById('dailyWordsGrid');
+    if (!todayWords.length) {
+      grid.innerHTML = `
+        <div class="empty-daily-card">
+          All words in this collection have been introduced! Switch collections, review due words, or add a new word in the Library.
+        </div>
+      `;
+    } else {
+      grid.innerHTML = todayWords.map(w => {
+        const done = state.daily.introducedIds.includes(w.id);
+        const st = wordStatus(w.id);
+        const badgeText = done ? 'Done today' : st === 'new' ? 'New' : st;
+        const badgeCls = done ? 'status-done' : `status-${st}`;
+        return `
+          <div class="daily-word-card ${done ? 'is-done' : ''}" data-id="${escapeHtml(w.id)}" role="button" tabindex="0">
+            <div class="daily-card-top">
+              <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
+              <span class="status-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
+            </div>
+            <div class="daily-card-he" dir="rtl">${escapeHtml(displayHe(w.hebrew))}</div>
+            ${state.settings.showTranslit && w.transliteration ? `<div class="daily-card-translit">${escapeHtml(w.transliteration)}</div>` : ''}
+            <div class="daily-card-en ${done ? '' : 'hidden-hint'}">
+              ${done ? escapeHtml(w.english) : 'Click to study'}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      grid.querySelectorAll('.daily-word-card').forEach(card => {
+        const openCard = () => {
+          const id = card.dataset.id;
+          const ordered = [
+            { id, kind: wordStatus(id) === 'new' ? 'new' : 'review' },
+            ...todayWords.filter(w => w.id !== id).map(w => ({ id: w.id, kind: wordStatus(w.id) === 'new' ? 'new' : 'review' })),
+          ];
+          startSession({ mode: 'flashcard', customItems: ordered });
+        };
+        card.addEventListener('click', openCard);
+        card.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openCard();
+          }
+        });
+      });
+    }
+
+    document.getElementById('todayQueueSubtitle').textContent =
+      cat === 'all'
+        ? `Balanced across your collections (${todayWords.length} queued)`
+        : `Filtered to ${cat} (${todayWords.length} queued)`;
+
+    // Stats Row
+    const learnedCount = state.words.filter(w => wordStatus(w.id) !== 'new').length;
+    const masteredCount = state.words.filter(w => wordStatus(w.id) === 'mastered').length;
+    const totalDueAll = state.words.filter(w => isDue(w.id)).length;
+    const streak = computeStreak();
+
+    document.getElementById('statLearned').textContent = learnedCount;
+    document.getElementById('statLearnedFoot').textContent = `of ${state.words.length} total words`;
+    document.getElementById('statMastered').textContent = masteredCount;
+    document.getElementById('statDue').textContent = totalDueAll;
+    document.getElementById('statDueFoot').textContent = totalDueAll ? 'ready to review' : 'all caught up';
+    document.getElementById('statStreakFoot').textContent =
+      streak > 0 ? `${streak}-day streak active` : 'Start your streak today';
+
+    // 14-day heatmap
+    const hm = document.getElementById('activityHeatmap');
+    let hmHtml = '';
+    for (let i = -13; i <= 0; i++) {
+      const k = todayKey(i);
+      const rev = state.activity[k]?.reviews || 0;
+      const lvl = rev === 0 ? '' : rev < 3 ? 'lvl-1' : rev < 8 ? 'lvl-2' : 'lvl-3';
+      const isToday = i === 0 ? 'is-today' : '';
+      hmHtml += `<div class="heat-cell ${lvl} ${isToday}" title="${k}: ${rev} review${rev === 1 ? '' : 's'}"></div>`;
+    }
+    hm.innerHTML = hmHtml;
+
+    // Category Progress Grid
+    const cpGrid = document.getElementById('categoryProgressGrid');
+    cpGrid.innerHTML = window.VOCAB_CATEGORIES.map(c => {
+      const list = state.words.filter(w => w.category === c.id);
+      const total = list.length || 1;
+      const mastered = list.filter(w => wordStatus(w.id) === 'mastered').length;
+      const learning = list.filter(w => {
+        const s = wordStatus(w.id);
+        return s === 'learning' || s === 'due';
+      }).length;
+      const dueC = list.filter(w => isDue(w.id)).length;
+      const mPct = (mastered / total) * 100;
+      const lPct = (learning / total) * 100;
+      return `
+        <div class="cat-prog-card" data-cat="${escapeHtml(c.id)}" role="button" tabindex="0">
+          <div class="cat-prog-top">
+            <div class="cat-prog-title">
+              <span class="cat-prog-en">${escapeHtml(c.label)}</span>
+              <span class="cat-prog-he" dir="rtl">${escapeHtml(c.he)}</span>
+            </div>
+            <span class="cat-prog-num">${mastered + learning}/${list.length}</span>
+          </div>
+          <div class="prog-track">
+            <div class="prog-fill-mastered" style="width:${mPct}%"></div>
+            <div class="prog-fill-learning" style="width:${lPct}%"></div>
+          </div>
+          <div class="cat-prog-foot">
+            <span>${mastered} mastered · ${learning} learning</span>
+            <span>${dueC ? `${dueC} due` : `${list.length - mastered - learning} new`}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    cpGrid.querySelectorAll('.cat-prog-card').forEach(el => {
+      el.addEventListener('click', () => {
+        state.ui.selectedCategory = el.dataset.cat;
+        saveState();
+        renderTodayView();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+  }
+
+  // ---------- Render: Study View ----------
+  function renderStudyView() {
+    const stage = document.getElementById('studyStage');
+    const fill = document.getElementById('studyProgressFill');
+    const text = document.getElementById('studyProgressText');
+    const shortcuts = document.getElementById('studyShortcuts');
+
+    document.querySelectorAll('.mode-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === session.mode);
+    });
+
+    const item = currentSessionItem();
+    if (!item) {
+      // Session Complete!
+      fill.style.width = '100%';
+      text.textContent = `${session.completedCount} / ${session.initialTotal}`;
+      shortcuts.classList.add('hidden');
+      const accuracy = session.ratedCount ? Math.round((session.correctCount / session.ratedCount) * 100) : 100;
+      const moreNew = filteredWordsByCategory(state.ui.selectedCategory).some(
+        w => wordStatus(w.id) === 'new' && !state.daily.introducedIds.includes(w.id)
+      );
+      stage.innerHTML = `
+        <div class="complete-card">
+          <div class="complete-badge" dir="rtl">כָּל הַכָּבוֹד!</div>
+          <h2 class="complete-title">Session Complete</h2>
+          <p class="complete-sub">
+            You’ve learned <strong>${state.daily.introducedIds.length}</strong> new word${state.daily.introducedIds.length === 1 ? '' : 's'} today
+            and kept your <strong>${computeStreak()}-day streak</strong> alive.
+          </p>
+          <div class="complete-stats">
+            <div>
+              <div class="complete-stat-val">${session.completedCount}</div>
+              <div class="complete-stat-lbl">Completed</div>
+            </div>
+            <div>
+              <div class="complete-stat-val">${accuracy}%</div>
+              <div class="complete-stat-lbl">Recall</div>
+            </div>
+            <div>
+              <div class="complete-stat-val">${state.daily.introducedIds.length}/${state.settings.dailyGoal}</div>
+              <div class="complete-stat-lbl">Daily Goal</div>
+            </div>
+          </div>
+          <div class="complete-actions">
+            ${moreNew ? `<button class="btn btn-primary btn-lg" id="compMoreBtn" type="button">+ Learn ${state.settings.dailyGoal} More</button>` : ''}
+            <button class="btn btn-secondary btn-lg" id="compQuizBtn" type="button">Quiz Today’s Words</button>
+            <button class="btn btn-ghost btn-lg" id="compHomeBtn" type="button">Back to Today</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('compHomeBtn').addEventListener('click', () => switchView('today'));
+      document.getElementById('compQuizBtn').addEventListener('click', () => {
+        const words = ensureDailyQueue();
+        startSession({
+          mode: 'quiz',
+          customItems: words.map(w => ({ id: w.id, kind: 'review' })),
+        });
+      });
+      const moreBtn = document.getElementById('compMoreBtn');
+      if (moreBtn) moreBtn.addEventListener('click', () => startSession({ mode: session.mode, extraNew: true }));
+      return;
+    }
+
+    shortcuts.classList.remove('hidden');
+    const pct = (session.completedCount / Math.max(1, session.initialTotal)) * 100;
+    fill.style.width = `${Math.min(100, pct)}%`;
+    text.textContent = `${Math.min(session.completedCount + 1, session.initialTotal)} / ${session.initialTotal}`;
+
+    const word = wordById(item.id);
+    if (!word) {
+      session.queue.shift();
+      prepareCurrentItem();
+      renderStudyView();
+      return;
+    }
+
+    if (session.mode === 'quiz') {
+      renderQuizCard(stage, word, item);
+      shortcuts.innerHTML = `
+        <span><kbd>1</kbd>–<kbd>4</kbd> Choose</span>
+        <span><kbd>Enter</kbd> Next</span>
+        <span><kbd>N</kbd> Niqqud</span>
+        <span><kbd>T</kbd> Translit</span>
+      `;
+    } else {
+      renderFlashcard(stage, word, item);
+      shortcuts.innerHTML = `
+        <span><kbd>Space</kbd> Flip</span>
+        <span><kbd>1</kbd>–<kbd>4</kbd> Rate</span>
+        <span><kbd>H</kbd> Root hint</span>
+        <span><kbd>N</kbd> Niqqud</span>
+        <span><kbd>T</kbd> Translit</span>
+      `;
+    }
+  }
+
+  function renderFlashcard(stage, word, item) {
+    const srs = getSrs(word.id);
+    const kindLabel = item.kind === 'requeue' ? 'Retry' : item.kind === 'new' ? 'New' : 'Review';
+    const kindCls = item.kind === 'requeue' ? 'status-due' : item.kind === 'new' ? 'status-new' : 'status-learning';
+
+    const showBack = session.flipped;
+
+    stage.innerHTML = `
+      <div class="flashcard" id="activeFlashcard" role="button" tabindex="0" aria-label="Flashcard">
+        <div class="fc-meta">
+          <div class="fc-meta-left">
+            <span class="cat-pill ${catPillClass(word.category)}">${escapeHtml(word.category)}</span>
+            ${word.source ? `<span class="fc-source">${escapeHtml(word.source)}</span>` : ''}
+          </div>
+          <span class="fc-queue-tag ${kindCls}">${kindLabel}</span>
+        </div>
+
+        <div class="fc-center">
+          <div class="fc-hebrew" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+          ${(state.settings.showTranslit || showBack) && word.transliteration
+            ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>`
+            : ''}
+
+          ${!showBack ? `
+            <div class="fc-hints">
+              ${word.root ? `<button type="button" class="hint-btn" id="hintRootBtn">${session.showRootHint ? `שֹׁרֶשׁ: ${escapeHtml(word.root)}` : 'Show Root (שֹׁרֶשׁ)'}</button>` : ''}
+              ${word.exampleHe ? `<button type="button" class="hint-btn" id="hintContextBtn">${session.showContextHint ? 'Hide Context' : 'Show Example Hint'}</button>` : ''}
+            </div>
+            ${session.showContextHint && word.exampleHe ? `<div class="hint-reveal-box" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>` : ''}
+          ` : `
+            <hr class="fc-divider" />
+            <div class="fc-meaning">${escapeHtml(word.english)}</div>
+            <div class="fc-badges">
+              ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
+              ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
+            </div>
+            ${word.exampleHe ? `
+              <div class="fc-example">
+                <div class="fc-ex-he" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>
+                ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+              </div>
+            ` : ''}
+            ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+          `}
+        </div>
+
+        <div class="fc-flip-prompt">
+          ${showBack ? 'How well did you recall this?' : 'Tap card or press Space to reveal answer'}
+        </div>
+      </div>
+
+      ${!showBack ? `
+        <div class="reveal-bar">
+          <button type="button" class="btn btn-primary" id="revealAnswerBtn">Show Answer</button>
+        </div>
+      ` : `
+        <div class="rating-bar">
+          <button type="button" class="rate-btn rate-again" data-rate="1">
+            <span class="rate-label">Again</span>
+            <span class="rate-int">${formatIntervalPreview(srs, 1)}</span>
+          </button>
+          <button type="button" class="rate-btn rate-hard" data-rate="2">
+            <span class="rate-label">Hard</span>
+            <span class="rate-int">${formatIntervalPreview(srs, 2)}</span>
+          </button>
+          <button type="button" class="rate-btn rate-good" data-rate="3">
+            <span class="rate-label">Good</span>
+            <span class="rate-int">${formatIntervalPreview(srs, 3)}</span>
+          </button>
+          <button type="button" class="rate-btn rate-easy" data-rate="4">
+            <span class="rate-label">Easy</span>
+            <span class="rate-int">${formatIntervalPreview(srs, 4)}</span>
+          </button>
+        </div>
+      `}
+    `;
+
+    const cardEl = document.getElementById('activeFlashcard');
+    cardEl.addEventListener('click', e => {
+      if (e.target.closest('.hint-btn')) return;
+      if (!session.flipped) {
+        session.flipped = true;
+        renderStudyView();
+      }
+    });
+
+    const revealBtn = document.getElementById('revealAnswerBtn');
+    if (revealBtn) {
+      revealBtn.addEventListener('click', () => {
+        session.flipped = true;
+        renderStudyView();
+      });
+    }
+
+    const rootBtn = document.getElementById('hintRootBtn');
+    if (rootBtn) {
+      rootBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        session.showRootHint = !session.showRootHint;
+        renderStudyView();
+      });
+    }
+
+    const ctxBtn = document.getElementById('hintContextBtn');
+    if (ctxBtn) {
+      ctxBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        session.showContextHint = !session.showContextHint;
+        renderStudyView();
+      });
+    }
+
+    stage.querySelectorAll('.rate-btn').forEach(btn => {
+      btn.addEventListener('click', () => handleRateCard(Number(btn.dataset.rate)));
+    });
+  }
+
+  function renderQuizCard(stage, word, item) {
+    const q = session.quizState;
+    if (!q) {
+      session.quizState = buildQuizQuestion(word);
+      return renderQuizCard(stage, word, item);
+    }
+    const isHeToEn = q.direction === 'he-en';
+    const kindLabel = item.kind === 'requeue' ? 'Retry' : item.kind === 'new' ? 'New' : 'Review';
+    const kindCls = item.kind === 'requeue' ? 'status-due' : item.kind === 'new' ? 'status-new' : 'status-learning';
+
+    stage.innerHTML = `
+      <div class="quiz-card">
+        <div class="fc-meta">
+          <div class="fc-meta-left">
+            <span class="cat-pill ${catPillClass(word.category)}">${escapeHtml(word.category)}</span>
+            ${word.source ? `<span class="fc-source">${escapeHtml(word.source)}</span>` : ''}
+          </div>
+          <span class="fc-queue-tag ${kindCls}">${kindLabel}</span>
+        </div>
+
+        <div class="quiz-prompt-box">
+          <div class="quiz-dir-label">${isHeToEn ? 'Hebrew → English' : 'English → Hebrew'}</div>
+          ${isHeToEn ? `
+            <div class="quiz-prompt-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+            ${(state.settings.showTranslit || q.answered) && word.transliteration ? `<div class="fc-translit" style="margin-top:6px">${escapeHtml(word.transliteration)}</div>` : ''}
+          ` : `
+            <div class="quiz-prompt-en">${escapeHtml(word.english)}</div>
+            ${word.pos ? `<div style="margin-top:6px"><span class="info-chip">${escapeHtml(word.pos)}</span></div>` : ''}
+          `}
+        </div>
+
+        <div class="quiz-options">
+          ${q.options.map((opt, idx) => {
+            let cls = '';
+            if (q.answered) {
+              if (opt.id === word.id) cls = 'is-correct';
+              else if (opt.id === q.selectedId) cls = 'is-wrong';
+            }
+            return `
+              <button type="button" class="quiz-option ${cls}" data-opt-id="${escapeHtml(opt.id)}" ${q.answered ? 'disabled' : ''}>
+                <span class="opt-num">${idx + 1}</span>
+                ${isHeToEn
+                  ? `<span>${escapeHtml(opt.english)}</span>`
+                  : `<span class="opt-he" dir="rtl">${escapeHtml(displayHe(opt.hebrew))}</span>`
+                }
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        ${q.answered ? `
+          <div class="quiz-feedback">
+            <div class="quiz-feedback-head">
+              <span class="quiz-result-badge ${q.wasCorrect ? 'ok' : 'err'}">
+                ${q.wasCorrect ? 'Correct! Scheduled for review' : 'Not quite — re-queued for this session'}
+              </span>
+              ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
+            </div>
+            ${word.exampleHe ? `
+              <div class="fc-example" style="margin-top:10px">
+                <div class="fc-ex-he" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>
+                ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+              </div>
+            ` : ''}
+            ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+            <div style="margin-top:16px; display:flex; justify-content:flex-end;">
+              <button type="button" class="btn btn-primary" id="quizNextBtn">Next Card →</button>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    stage.querySelectorAll('.quiz-option').forEach(btn => {
+      btn.addEventListener('click', () => handleQuizAnswer(btn.dataset.optId));
+    });
+
+    const nextBtn = document.getElementById('quizNextBtn');
+    if (nextBtn) nextBtn.addEventListener('click', advanceQuizNext);
+  }
+
+  // ---------- Render: Library View ----------
+  function populateCategoryDropdowns() {
+    const filterSel = document.getElementById('libraryCategorySelect');
+    const prev = filterSel.value || 'all';
+    filterSel.innerHTML = `<option value="all">All categories</option>` +
+      window.VOCAB_CATEGORIES.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+    filterSel.value = prev;
+
+    const formSel = document.getElementById('wfCategory');
+    formSel.innerHTML = window.VOCAB_CATEGORIES
+      .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+  }
+
+  function renderLibraryView() {
+    const searchRaw = (document.getElementById('librarySearch').value || '').trim().toLowerCase();
+    const searchPlain = stripNiqqud(searchRaw);
+    const cat = document.getElementById('libraryCategorySelect').value;
+    const statusFilter = document.getElementById('libraryStatusSelect').value;
+    const sortBy = document.getElementById('librarySortSelect').value;
+
+    let list = [...state.words];
+
+    if (cat !== 'all') list = list.filter(w => w.category === cat);
+    if (statusFilter !== 'all') list = list.filter(w => wordStatus(w.id) === statusFilter);
+    if (searchRaw) {
+      list = list.filter(w => {
+        const hePlain = stripNiqqud(w.hebrew).toLowerCase();
+        const heRaw = (w.hebrew || '').toLowerCase();
+        const en = (w.english || '').toLowerCase();
+        const tr = (w.transliteration || '').toLowerCase();
+        const src = (w.source || '').toLowerCase();
+        const root = stripNiqqud(w.root || '').toLowerCase();
+        const note = (w.note || '').toLowerCase();
+        return hePlain.includes(searchPlain) ||
+          heRaw.includes(searchRaw) ||
+          en.includes(searchRaw) ||
+          tr.includes(searchRaw) ||
+          src.includes(searchRaw) ||
+          root.includes(searchPlain) ||
+          note.includes(searchRaw);
+      });
+    }
+
+    if (sortBy === 'hebrew') {
+      list.sort((a, b) => stripNiqqud(a.hebrew).localeCompare(stripNiqqud(b.hebrew), 'he'));
+    } else if (sortBy === 'english') {
+      list.sort((a, b) => (a.english || '').localeCompare(b.english || ''));
+    } else if (sortBy === 'due') {
+      list.sort((a, b) => (getSrs(a.id)?.due || Infinity) - (getSrs(b.id)?.due || Infinity));
+    } else if (sortBy === 'recent') {
+      list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    }
+
+    document.getElementById('libraryCountSub').textContent =
+      `Showing ${list.length} of ${state.words.length} words — click any word to study or edit.`;
+
+    const container = document.getElementById('libraryList');
+    if (!list.length) {
+      container.innerHTML = `<div class="empty-daily-card">No words match your filters. Try clearing your search or click <strong>+ Add Word</strong>.</div>`;
+      return;
+    }
+
+    container.innerHTML = list.map(w => {
+      const st = wordStatus(w.id);
+      const intervalTxt = formatWordInterval(w.id);
+      const pinned = state.daily.plannedIds.includes(w.id) && !state.daily.introducedIds.includes(w.id);
+      return `
+        <div class="lib-row" data-id="${escapeHtml(w.id)}">
+          <div class="lib-he-wrap">
+            <span class="lib-he" dir="rtl">${escapeHtml(displayHe(w.hebrew))}</span>
+            ${w.transliteration ? `<span class="lib-translit">${escapeHtml(w.transliteration)}</span>` : ''}
+          </div>
+          <div class="lib-meaning-col">
+            <div class="lib-meaning">${escapeHtml(w.english)}</div>
+            <div class="lib-submeta">
+              ${w.root ? `<span>שֹׁרֶשׁ: <span dir="rtl">${escapeHtml(w.root)}</span></span>` : ''}
+              ${w.pos ? `<span>${escapeHtml(w.pos)}</span>` : ''}
+              ${w.note ? `<span title="${escapeHtml(w.note)}">• note</span>` : ''}
+            </div>
+          </div>
+          <div>
+            <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
+          </div>
+          <div class="lib-status-col">
+            <span class="status-badge status-${st}">${st}${intervalTxt ? ` · ${intervalTxt}` : ''}</span>
+          </div>
+          <div class="lib-actions">
+            <button type="button" class="mini-action" data-act="pin" title="${pinned ? 'In today’s queue' : 'Pin to today’s queue'}">${pinned ? '★' : '☆'}</button>
+            <button type="button" class="mini-action" data-act="edit" title="Edit word">Edit</button>
+            <button type="button" class="mini-action danger" data-act="delete" title="Delete word">×</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.lib-row').forEach(row => {
+      const id = row.dataset.id;
+      row.querySelector('[data-act="pin"]').addEventListener('click', e => {
+        e.stopPropagation();
+        if (!state.daily.plannedIds.includes(id)) {
+          state.daily.plannedIds.unshift(id);
+          saveState();
+          showToast('Pinned to Today’s queue!');
+          renderLibraryView();
+        } else {
+          showToast('Already in Today’s queue.');
+        }
+      });
+      row.querySelector('[data-act="edit"]').addEventListener('click', e => {
+        e.stopPropagation();
+        openWordModal(id);
+      });
+      row.querySelector('[data-act="delete"]').addEventListener('click', e => {
+        e.stopPropagation();
+        const w = wordById(id);
+        if (!w) return;
+        if (confirm(`Delete "${w.hebrew}" (${w.english})?`)) {
+          state.words = state.words.filter(x => x.id !== id);
+          if (!Array.isArray(state.deletedIds)) state.deletedIds = [];
+          if (!state.deletedIds.includes(id)) state.deletedIds.push(id);
+          delete state.srs[id];
+          state.daily.plannedIds = state.daily.plannedIds.filter(x => x !== id);
+          state.daily.introducedIds = state.daily.introducedIds.filter(x => x !== id);
+          saveState();
+          syncHeaderToggles();
+          renderLibraryView();
+          showToast('Word deleted.');
+        }
+      });
+      row.addEventListener('click', () => {
+        startSession({ mode: 'flashcard', customItems: [{ id, kind: wordStatus(id) === 'new' ? 'new' : 'review' }] });
+      });
+    });
+  }
+
+  // ---------- Add / Edit Word Modal ----------
+  function openWordModal(editId = null) {
+    const backdrop = document.getElementById('wordModalBackdrop');
+    const title = document.getElementById('wordModalTitle');
+    const w = editId ? wordById(editId) : null;
+
+    title.textContent = w ? 'Edit Word' : 'Add Word';
+    document.getElementById('wfId').value = w ? w.id : '';
+    document.getElementById('wfHebrew').value = w ? w.hebrew : '';
+    document.getElementById('wfTranslit').value = w ? (w.transliteration || '') : '';
+    document.getElementById('wfEnglish').value = w ? w.english : '';
+    document.getElementById('wfCategory').value = w ? w.category : 'Work & Tech';
+    document.getElementById('wfSource').value = w ? (w.source || '') : '';
+    document.getElementById('wfRoot').value = w ? (w.root || '') : '';
+    document.getElementById('wfPos').value = w ? (w.pos || 'noun') : 'noun';
+    document.getElementById('wfNote').value = w ? (w.note || '') : '';
+    document.getElementById('wfExampleHe').value = w ? (w.exampleHe || '') : '';
+    document.getElementById('wfExampleEn').value = w ? (w.exampleEn || '') : '';
+
+    backdrop.classList.remove('hidden');
+    setTimeout(() => document.getElementById('wfHebrew').focus(), 40);
+  }
+
+  function closeWordModal() {
+    document.getElementById('wordModalBackdrop').classList.add('hidden');
+  }
+
+  function saveWordForm(e) {
+    e.preventDefault();
+    const id = document.getElementById('wfId').value.trim();
+    const payload = {
+      hebrew: document.getElementById('wfHebrew').value.trim(),
+      transliteration: document.getElementById('wfTranslit').value.trim(),
+      english: document.getElementById('wfEnglish').value.trim(),
+      category: document.getElementById('wfCategory').value,
+      source: document.getElementById('wfSource').value.trim() || 'Custom',
+      root: document.getElementById('wfRoot').value.trim() || null,
+      pos: document.getElementById('wfPos').value,
+      note: document.getElementById('wfNote').value.trim(),
+      exampleHe: document.getElementById('wfExampleHe').value.trim(),
+      exampleEn: document.getElementById('wfExampleEn').value.trim(),
+    };
+
+    if (!payload.hebrew || !payload.english) return;
+
+    if (id) {
+      const idx = state.words.findIndex(w => w.id === id);
+      if (idx !== -1) {
+        state.words[idx] = { ...state.words[idx], ...payload };
+        showToast('Word updated.');
+      }
+    } else {
+      const newWord = { id: uid(), ...payload, addedAt: Date.now() };
+      state.words.unshift(newWord);
+      showToast('Word added to library!');
+    }
+
+    saveState();
+    syncHeaderToggles();
+    closeWordModal();
+    if (activeView === 'library') renderLibraryView();
+    if (activeView === 'today') renderTodayView();
+  }
+
+  // ---------- Render: Settings View ----------
+  function renderSettingsView() {
+    document.getElementById('settingDailyGoal').textContent = state.settings.dailyGoal;
+    document.getElementById('settingNiqqud').checked = state.settings.showNiqqud;
+    document.getElementById('settingTranslit').checked = state.settings.showTranslit;
+    document.getElementById('settingQuizDir').value = state.settings.quizDirection;
+    document.getElementById('settingDark').checked = state.settings.theme === 'dark';
+  }
+
+  function downloadFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportCsv() {
+    const header = ['Hebrew', 'PlainHebrew', 'Transliteration', 'English', 'Category', 'Source', 'Root', 'POS', 'ExampleHe', 'ExampleEn', 'Note'];
+    const q = s => `"${String(s || '').replace(/"/g, '""')}"`;
+    const rows = state.words.map(w => [
+      w.hebrew, stripNiqqud(w.hebrew), w.transliteration, w.english,
+      w.category, w.source, w.root, w.pos, w.exampleHe, w.exampleEn, w.note,
+    ].map(q).join(','));
+    downloadFile(`hebrew-vocab-${todayKey()}.csv`, '\uFEFF' + [header.join(','), ...rows].join('\n'), 'text/csv;charset=utf-8');
+    showToast('Exported CSV flashcards!');
+  }
+
+  // ---------- Toast ----------
+  function showToast(msg) {
+    const container = document.getElementById('toastContainer');
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => el.remove(), 2600);
+  }
+
+  // ---------- Event Wiring ----------
+  function wireEvents() {
+    // Nav
+    document.getElementById('brandHomeBtn').addEventListener('click', () => switchView('today'));
+    document.querySelectorAll('.nav-tab').forEach(btn => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // Global Toggles
+    document.getElementById('toggleNiqqudBtn').addEventListener('click', () => {
+      state.settings.showNiqqud = !state.settings.showNiqqud;
+      saveState();
+      syncHeaderToggles();
+      rerenderActiveView();
+    });
+
+    document.getElementById('toggleTranslitBtn').addEventListener('click', () => {
+      state.settings.showTranslit = !state.settings.showTranslit;
+      saveState();
+      syncHeaderToggles();
+      rerenderActiveView();
+    });
+
+    document.getElementById('toggleThemeBtn').addEventListener('click', () => {
+      state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
+      saveState();
+      syncHeaderToggles();
+      if (activeView === 'settings') renderSettingsView();
+    });
+
+    // Today actions
+    document.getElementById('startDailyBtn').addEventListener('click', () => startSession({ mode: 'flashcard' }));
+    document.getElementById('startQuizBtn').addEventListener('click', () => startSession({ mode: 'quiz' }));
+    document.getElementById('learnMoreBtn').addEventListener('click', () => startSession({ mode: 'flashcard', extraNew: true }));
+    document.getElementById('shuffleTodayBtn').addEventListener('click', swapUnstartedTodayWords);
+
+    // Study actions
+    document.getElementById('exitStudyBtn').addEventListener('click', () => switchView('today'));
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.mode;
+        if (nextMode !== session.mode) {
+          session.mode = nextMode;
+          prepareCurrentItem();
+          renderStudyView();
+        }
+      });
+    });
+
+    // Library actions
+    document.getElementById('addWordBtn').addEventListener('click', () => openWordModal(null));
+    ['librarySearch', 'libraryCategorySelect', 'libraryStatusSelect', 'librarySortSelect'].forEach(id => {
+      const el = document.getElementById(id);
+      el.addEventListener(id === 'librarySearch' ? 'input' : 'change', renderLibraryView);
+    });
+
+    // Modal
+    document.getElementById('closeWordModalBtn').addEventListener('click', closeWordModal);
+    document.getElementById('cancelWordModalBtn').addEventListener('click', closeWordModal);
+    document.getElementById('wordModalBackdrop').addEventListener('click', e => {
+      if (e.target.id === 'wordModalBackdrop') closeWordModal();
+    });
+    document.getElementById('wordForm').addEventListener('submit', saveWordForm);
+
+    // Settings
+    document.getElementById('goalMinusBtn').addEventListener('click', () => {
+      state.settings.dailyGoal = Math.max(1, state.settings.dailyGoal - 1);
+      saveState();
+      renderSettingsView();
+    });
+    document.getElementById('goalPlusBtn').addEventListener('click', () => {
+      state.settings.dailyGoal = Math.min(15, state.settings.dailyGoal + 1);
+      saveState();
+      renderSettingsView();
+    });
+    document.getElementById('settingNiqqud').addEventListener('change', e => {
+      state.settings.showNiqqud = e.target.checked;
+      saveState();
+      syncHeaderToggles();
+    });
+    document.getElementById('settingTranslit').addEventListener('change', e => {
+      state.settings.showTranslit = e.target.checked;
+      saveState();
+      syncHeaderToggles();
+    });
+    document.getElementById('settingQuizDir').addEventListener('change', e => {
+      state.settings.quizDirection = e.target.value;
+      saveState();
+    });
+    document.getElementById('settingDark').addEventListener('change', e => {
+      state.settings.theme = e.target.checked ? 'dark' : 'light';
+      saveState();
+      syncHeaderToggles();
+    });
+
+    // Export / Import
+    document.getElementById('exportJsonBtn').addEventListener('click', () => {
+      downloadFile(`shalosh-bayom-backup-${todayKey()}.json`, JSON.stringify(state, null, 2), 'application/json');
+      showToast('Backup exported!');
+    });
+    document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
+    document.getElementById('importJsonBtn').addEventListener('click', () => {
+      document.getElementById('importFileInput').click();
+    });
+    document.getElementById('importFileInput').addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result));
+          if (!Array.isArray(parsed.words) || !parsed.words.length) {
+            showToast('Invalid backup file.');
+            return;
+          }
+          const base = defaultState();
+          state = {
+            ...base,
+            ...parsed,
+            settings: { ...base.settings, ...(parsed.settings || {}) },
+            daily: { ...base.daily, ...(parsed.daily || {}) },
+          };
+          saveState();
+          syncHeaderToggles();
+          renderSettingsView();
+          showToast(`Imported ${state.words.length} words & progress!`);
+        } catch {
+          showToast('Could not read JSON file.');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+
+    // Resets
+    document.getElementById('resetProgressBtn').addEventListener('click', () => {
+      if (!confirm('Reset all spaced-repetition intervals, streak, and daily progress? Your custom words will be kept.')) return;
+      state.srs = {};
+      state.activity = {};
+      state.daily = { date: todayKey(), plannedIds: [], introducedIds: [] };
+      saveState();
+      syncHeaderToggles();
+      showToast('Review progress reset.');
+    });
+
+    document.getElementById('resetAllBtn').addEventListener('click', () => {
+      if (!confirm('Reset EVERYTHING (progress, streak, and custom words) back to the original Google Doc import?')) return;
+      state = defaultState();
+      saveState();
+      syncHeaderToggles();
+      renderSettingsView();
+      showToast('Restored default dataset.');
+    });
+
+    // Keyboard Shortcuts
+    document.addEventListener('keydown', e => {
+      const tag = (e.target && e.target.tagName) || '';
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (inInput) return;
+
+      if (e.key === 'Escape') {
+        if (!document.getElementById('wordModalBackdrop').classList.contains('hidden')) {
+          closeWordModal();
+        } else if (activeView === 'study') {
+          switchView('today');
+        }
+        return;
+      }
+
+      if (e.key === 'n' || e.key === 'N') {
+        state.settings.showNiqqud = !state.settings.showNiqqud;
+        saveState();
+        syncHeaderToggles();
+        rerenderActiveView();
+        return;
+      }
+      if (e.key === 't' || e.key === 'T') {
+        state.settings.showTranslit = !state.settings.showTranslit;
+        saveState();
+        syncHeaderToggles();
+        rerenderActiveView();
+        return;
+      }
+
+      if (activeView !== 'study' || !currentSessionItem()) return;
+
+      if (session.mode === 'flashcard') {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          if (!session.flipped) {
+            session.flipped = true;
+            renderStudyView();
+          }
+        } else if (session.flipped && ['1', '2', '3', '4'].includes(e.key)) {
+          handleRateCard(Number(e.key));
+        } else if ((e.key === 'h' || e.key === 'H') && !session.flipped) {
+          session.showRootHint = !session.showRootHint;
+          renderStudyView();
+        }
+      } else if (session.mode === 'quiz') {
+        const q = session.quizState;
+        if (!q) return;
+        if (!q.answered && ['1', '2', '3', '4'].includes(e.key)) {
+          const opt = q.options[Number(e.key) - 1];
+          if (opt) handleQuizAnswer(opt.id);
+        } else if (q.answered && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          advanceQuizNext();
+        }
+      }
+    });
+  }
+
+  function rerenderActiveView() {
+    if (activeView === 'today') renderTodayView();
+    else if (activeView === 'study') renderStudyView();
+    else if (activeView === 'library') renderLibraryView();
+    else if (activeView === 'settings') renderSettingsView();
+  }
+
+  // ---------- Boot ----------
+  populateCategoryDropdowns();
+  wireEvents();
+  syncHeaderToggles();
+  renderTodayView();
+
+  // Register offline service worker (HTTP/HTTPS only; skipped gracefully on file://)
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+})();
