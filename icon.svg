@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2D5362"/>
+      <stop offset="100%" stop-color="#1E3843"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="none" stroke="rgba(250,247,242,0.14)" stroke-width="3"/>
+  <!-- Elegant Hebrew glyph ג׳ / 3 motif -->
+  <text x="256" y="295" text-anchor="middle" fill="#FAF7F2" font-family="Frank Ruhl Libre, Georgia, serif" font-size="250" font-weight="700">ש</text>
+  <!-- 3 daily words dots -->
+  <circle cx="192" cy="392" r="18" fill="#C86D3B"/>
+  <circle cx="256" cy="392" r="18" fill="#E9B872"/>
+  <circle cx="320" cy="392" r="18" fill="#5FB68F"/>
+</svg>
