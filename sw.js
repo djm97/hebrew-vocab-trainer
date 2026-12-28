@@ -1,10 +1,11 @@
 // Offline-first Service Worker for שָׁלֹשׁ בַּיּוֹם
-const CACHE_NAME = 'shalosh-bayom-v2';
+const CACHE_NAME = 'shalosh-bayom-v3';
 const CORE_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './vocab-data.js',
+  './sync.js',
   './app.js',
   './manifest.json',
   './icon.svg',
@@ -32,7 +33,9 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) {
-    // Network-first for fonts; silently fall back to cache
+    // Never cache authenticated GitHub API requests; only cache cross-origin fonts
+    if (url.hostname === 'api.github.com') return;
+    if (url.hostname !== 'fonts.googleapis.com' && url.hostname !== 'fonts.gstatic.com') return;
     event.respondWith(
       fetch(event.request)
         .then(res => {

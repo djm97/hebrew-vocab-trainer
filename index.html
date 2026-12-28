@@ -55,6 +55,10 @@
           <button class="icon-btn" id="toggleThemeBtn" type="button" title="Toggle dark/light theme" aria-label="Toggle theme">
             <span id="themeIcon">☾</span>
           </button>
+          <button class="sync-pill hidden" id="syncStatusBtn" type="button" title="GitHub Sync status — click to sync now">
+            <span class="sync-dot" id="syncStatusDot" aria-hidden="true"></span>
+            <span class="sync-pill-text" id="syncStatusLabel">Synced</span>
+          </button>
           <div class="streak-badge" id="streakBadge" title="Current daily streak">
             <span class="streak-dot" aria-hidden="true">◆</span>
             <span id="streakCount">0</span>
@@ -240,7 +244,7 @@
       <section class="view" id="view-settings" aria-label="Settings">
         <div class="settings-shell">
           <h1 class="page-title">Settings & Data</h1>
-          <p class="page-sub">All progress and custom words are saved automatically in this browser.</p>
+          <p class="page-sub">Progress saves locally and can sync automatically across your phone and computer via GitHub.</p>
 
           <div class="settings-card">
             <h2 class="settings-card-title">Daily Goal & Study Preferences</h2>
@@ -303,10 +307,106 @@
             </div>
           </div>
 
+          <div class="settings-card" id="githubSyncCard">
+            <div class="sync-card-head">
+              <div>
+                <h2 class="settings-card-title" style="margin-bottom: 4px;">GitHub Sync</h2>
+                <p class="setting-desc" id="ghSyncStatusText">
+                  Keep your streak, review intervals, and custom words in sync between your phone and computer.
+                </p>
+              </div>
+              <span class="status-badge status-new" id="ghSyncBadge">Not connected</span>
+            </div>
+
+            <div class="sync-form">
+              <div class="form-field">
+                <label for="ghRepoInput">GitHub Repository (owner/repo)</label>
+                <input
+                  type="text"
+                  id="ghRepoInput"
+                  class="text-input"
+                  placeholder="djm97/hebrew-vocab-progress"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+
+              <div class="form-row two-col">
+                <div class="form-field">
+                  <label for="ghBranchInput">Branch</label>
+                  <input
+                    type="text"
+                    id="ghBranchInput"
+                    class="text-input"
+                    placeholder="main"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </div>
+                <div class="form-field">
+                  <label for="ghPathInput">Progress file path</label>
+                  <input
+                    type="text"
+                    id="ghPathInput"
+                    class="text-input"
+                    placeholder="progress.json"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label for="ghTokenInput">GitHub Personal Access Token</label>
+                <div class="token-input-wrap">
+                  <input
+                    type="password"
+                    id="ghTokenInput"
+                    class="text-input"
+                    placeholder="github_pat_…"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" class="btn btn-sm btn-ghost token-toggle-btn" id="ghTokenToggleBtn">Show</button>
+                </div>
+                <span class="field-hint">Stored only in this browser’s local storage — never committed to Git.</span>
+              </div>
+
+              <div class="setting-row sync-auto-row">
+                <div>
+                  <div class="setting-name">Auto-sync across devices</div>
+                  <div class="setting-desc">Automatically pull on open/return and push after study sessions or edits.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="ghAutoSyncToggle" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="settings-btn-row" style="margin-top: 6px;">
+                <button class="btn btn-primary" id="ghSyncNowBtn" type="button">Connect &amp; Sync</button>
+                <button class="btn btn-secondary hidden" id="ghPullBtn" type="button" title="Replace local data with GitHub copy">↓ Pull</button>
+                <button class="btn btn-secondary hidden" id="ghPushBtn" type="button" title="Overwrite GitHub copy with local data">↑ Push</button>
+                <button class="btn btn-ghost hidden" id="ghDisconnectBtn" type="button">Disconnect</button>
+              </div>
+            </div>
+
+            <details class="sync-help">
+              <summary>How to create a GitHub token (takes ~1 min)</summary>
+              <ol>
+                <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub Fine-grained Tokens</a> while signed in.</li>
+                <li>Name it (e.g. <strong>Hebrew Vocab Sync</strong>) and pick an expiration.</li>
+                <li>Under <strong>Repository access</strong>, choose <strong>Only select repositories</strong> → select <code>djm97/hebrew-vocab-progress</code>.</li>
+                <li>Under <strong>Repository permissions</strong>, set <strong>Contents</strong> to <strong>Read and write</strong>.</li>
+                <li>Click <strong>Generate token</strong>, copy it, and paste it above on both your phone and computer.</li>
+              </ol>
+            </details>
+          </div>
+
           <div class="settings-card">
-            <h2 class="settings-card-title">Backup & Export</h2>
+            <h2 class="settings-card-title">Local Backup &amp; Export</h2>
             <p class="setting-desc" style="margin-bottom: 14px;">
-              Export a JSON snapshot anytime to back up your streak, review intervals, and custom words — or export CSV for Anki/Sheets.
+              Export a JSON snapshot anytime as an extra local backup — or export CSV for Anki/Sheets.
             </p>
             <div class="settings-btn-row">
               <button class="btn btn-secondary" id="exportJsonBtn" type="button">↓ Export Backup (JSON)</button>
@@ -409,6 +509,7 @@
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
   <script src="vocab-data.js"></script>
+  <script src="sync.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
