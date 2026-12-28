@@ -1770,7 +1770,10 @@
 
     // GitHub Sync Controls
     const readSyncForm = () => {
-      if (!ghSync) return false;
+      if (!ghSync) {
+        showToast('Please refresh the page to finish updating the app.');
+        return false;
+      }
       const rawRepo = document.getElementById('ghRepoInput').value.trim();
       const parsed = ghSync.parseRepo(rawRepo);
       if (!parsed) {

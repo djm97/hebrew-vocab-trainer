@@ -1,12 +1,12 @@
 // Offline-first Service Worker for שָׁלֹשׁ בַּיּוֹם
-const CACHE_NAME = 'shalosh-bayom-v3';
+const CACHE_NAME = 'shalosh-bayom-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './vocab-data.js',
-  './sync.js',
-  './app.js',
+  './styles.css?v=3',
+  './vocab-data.js?v=3',
+  './sync.js?v=3',
+  './app.js?v=3',
   './manifest.json',
   './icon.svg',
   './icon-180.png',
@@ -48,10 +48,10 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Network-first for core app files so updated words appear right away when online,
+  // Network-first (revalidating HTTP cache) for core app files so updates appear right away,
   // with instant offline cache fallback.
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then(res => {
         if (res && res.status === 200) {
           const clone = res.clone();
