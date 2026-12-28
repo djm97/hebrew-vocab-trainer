@@ -2540,6 +2540,19 @@ window.INITIAL_VOCAB = [
     exampleEn: 'This calculation should run on the server side, not in the app.',
     note: 'Plural: שָׁרָתִים (sharatim). Server-side = צַד שָׁרָת; client-side = צַד לָקוֹחַ.',
   },
+  {
+    id: 'wrk-hrd-37',
+    hebrew: 'מִסְמָךְ',
+    transliteration: 'mismach',
+    english: 'document / spec / doc',
+    category: 'Work & Tech',
+    source: 'Work Meeting',
+    root: 'ס-מ-ך',
+    pos: 'noun',
+    exampleHe: 'שָׁלַחְתִּי לְךָ אֶת מִסְמַךְ הָאִפְיוּן לַפִּיצֶ׳ר הֶחָדָשׁ.',
+    exampleEn: 'I sent you the spec document for the new feature.',
+    note: 'Plural: מִסְמָכִים (mismachim). Common in tech: מִסְמַךְ אִפְיוּן (mismach ifyun — PRD / spec doc).',
+  },
 
   // ===================== GENERAL & SONG (TAB 3) =====================
   {
