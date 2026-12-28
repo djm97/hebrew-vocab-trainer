@@ -2553,6 +2553,19 @@ window.INITIAL_VOCAB = [
     exampleEn: 'I sent you the spec document for the new feature.',
     note: 'Plural: מִסְמָכִים (mismachim). Common in tech: מִסְמַךְ אִפְיוּן (mismach ifyun — PRD / spec doc).',
   },
+  {
+    id: 'wrk-hrd-38',
+    hebrew: 'מַכְרִיעַ / מַכְרִיעָה',
+    transliteration: 'machria / machri\'a',
+    english: 'decisive / crucial / determining / tie-breaking',
+    category: 'Work & Tech',
+    source: 'Work Meeting',
+    root: 'כ-ר-ע',
+    pos: 'adj',
+    exampleHe: 'בִּצּוּעִים הֵם שִׁקּוּל מַכְרִיעַ בַּבְּחִירָה בֵּין הַפִּתְרוֹנוֹת.',
+    exampleEn: 'Performance is a decisive factor in choosing between the solutions.',
+    note: 'Verb: לְהַכְרִיעַ (lehachria — to decide / tip the scale); noun: הַכְרָעָה (hachra\'a — decisive ruling).',
+  },
 
   // ===================== GENERAL & SONG (TAB 3) =====================
   {
