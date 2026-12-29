@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700&family=Heebo:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <div class="app-shell">
@@ -82,6 +82,9 @@
               <button class="btn btn-primary btn-lg" id="startDailyBtn" type="button">
                 Start Daily Session
               </button>
+              <button class="btn btn-secondary btn-lg" id="startWriteBtn" type="button">
+                ✎ Write Hebrew
+              </button>
               <button class="btn btn-secondary btn-lg" id="startQuizBtn" type="button">
                 Quiz Mode
               </button>
@@ -135,7 +138,7 @@
           <div class="stat-card">
             <div class="stat-label">Mastered</div>
             <div class="stat-value stat-sage" id="statMastered">0</div>
-            <div class="stat-foot">interval ≥ 21 days</div>
+            <div class="stat-foot">read &amp; write ≥ 21d</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">Due Review</div>
@@ -176,6 +179,7 @@
 
             <div class="mode-segmented" role="group" aria-label="Study mode">
               <button class="mode-btn active" data-mode="flashcard" type="button">Flashcard</button>
+              <button class="mode-btn" data-mode="write" type="button">Write HE</button>
               <button class="mode-btn" data-mode="quiz" type="button">Quiz</button>
             </div>
           </div>
@@ -223,9 +227,10 @@
           <select id="libraryStatusSelect" class="select-input" aria-label="Filter by status">
             <option value="all">All statuses</option>
             <option value="new">New</option>
+            <option value="needs-write">Needs Hebrew writing</option>
             <option value="learning">Learning</option>
             <option value="due">Due for review</option>
-            <option value="mastered">Mastered</option>
+            <option value="mastered">Mastered (both)</option>
           </select>
 
           <select id="librarySortSelect" class="select-input" aria-label="Sort words">
@@ -281,6 +286,18 @@
                 <input type="checkbox" id="settingTranslit" />
                 <span class="slider"></span>
               </label>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Flashcard direction</div>
+                <div class="setting-desc">Choose front-of-card direction in standalone Flashcard mode.</div>
+              </div>
+              <select id="settingFlashcardDir" class="select-input">
+                <option value="he-en">Hebrew → English</option>
+                <option value="en-he">English → Hebrew</option>
+                <option value="mixed">Mixed (HE↔EN)</option>
+              </select>
             </div>
 
             <div class="setting-row">
@@ -512,7 +529,8 @@
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
   <script src="vocab-data.js?v=6"></script>
-  <script src="sync.js?v=3"></script>
-  <script src="app.js?v=3"></script>
+  <script src="hebrew-match.js?v=4"></script>
+  <script src="sync.js?v=4"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

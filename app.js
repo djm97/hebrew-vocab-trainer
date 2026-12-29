@@ -68,12 +68,14 @@
     return {
       version: 1,
       words: JSON.parse(JSON.stringify(window.INITIAL_VOCAB || [])),
-      srs: {}, // wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
+      srs: {}, // HE->EN (reading): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
+      srsWrite: {}, // EN->HE (writing Hebrew): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       deletedIds: [],
       settings: {
         dailyGoal: 3,
         showNiqqud: true,
         showTranslit: false,
+        flashcardDirection: 'he-en', // 'he-en' | 'en-he' | 'mixed'
         quizDirection: 'mixed', // 'mixed' | 'he-en' | 'en-he'
         theme: 'light',
       },
@@ -121,6 +123,7 @@
       ui: { ...base.ui, ...(parsed.ui || {}) },
       daily: { ...base.daily, ...(parsed.daily || {}) },
       srs: parsed.srs || {},
+      srsWrite: parsed.srsWrite || {},
       activity: parsed.activity || {},
       deletedIds: [...deletedSet],
       words,
@@ -423,23 +426,40 @@
     }
   }
 
-  // ---------- SM-2 Spaced Repetition Engine ----------
-  function getSrs(wordId) {
-    return state.srs[wordId] || null;
+  // ---------- SM-2 Spaced Repetition Engine (Dual-Direction: read + write) ----------
+  function getSrs(wordId, dir = 'read') {
+    const map = dir === 'write' ? (state.srsWrite || {}) : (state.srs || {});
+    return map[wordId] || null;
   }
 
-  function wordStatus(wordId) {
-    const rec = getSrs(wordId);
-    if (!rec || rec.reps === 0 && !rec.lastReviewed) return 'new';
+  function dirStatus(wordId, dir = 'read') {
+    const rec = getSrs(wordId, dir);
+    if (!rec || (rec.reps === 0 && !rec.lastReviewed)) return 'new';
     const now = Date.now();
     if (rec.interval >= MASTERED_INTERVAL_DAYS && rec.due > now) return 'mastered';
     if (rec.due <= now) return 'due';
     return 'learning';
   }
 
-  function isDue(wordId) {
-    const rec = getSrs(wordId);
-    return !!(rec && rec.lastReviewed && rec.due <= Date.now());
+  function wordStatus(wordId) {
+    const r = dirStatus(wordId, 'read');
+    const w = dirStatus(wordId, 'write');
+    if (r === 'new' && w === 'new') return 'new';
+    if (r === 'mastered' && w === 'mastered') return 'mastered';
+    if (r === 'due' || w === 'due') return 'due';
+    return 'learning';
+  }
+
+  function isDue(wordId, dir = 'any') {
+    if (dir === 'read') {
+      const rec = getSrs(wordId, 'read');
+      return !!(rec && rec.lastReviewed && rec.due <= Date.now());
+    }
+    if (dir === 'write') {
+      const rec = getSrs(wordId, 'write');
+      return !!(rec && rec.lastReviewed && rec.due <= Date.now());
+    }
+    return isDue(wordId, 'read') || isDue(wordId, 'write');
   }
 
   /**
@@ -513,8 +533,19 @@
     return `${mo}mo`;
   }
 
-  function formatWordInterval(wordId) {
-    const rec = getSrs(wordId);
+  function formatWordInterval(wordId, dir = 'any') {
+    let rec = null;
+    if (dir === 'read' || dir === 'write') {
+      rec = getSrs(wordId, dir);
+    } else {
+      const r = getSrs(wordId, 'read');
+      const w = getSrs(wordId, 'write');
+      if (r && r.lastReviewed && w && w.lastReviewed) {
+        rec = r.due <= w.due ? r : w;
+      } else {
+        rec = (r && r.lastReviewed) ? r : ((w && w.lastReviewed) ? w : null);
+      }
+    }
     if (!rec || !rec.lastReviewed) return '';
     if (rec.interval === 0) return '< 10m';
     const diffDays = Math.ceil((rec.due - Date.now()) / DAY_MS);
@@ -531,12 +562,18 @@
     if (isNew) state.activity[key].newWords += 1;
   }
 
-  function applyRating(wordId, rating) {
-    const existing = getSrs(wordId);
-    const wasNew = !existing || !existing.lastReviewed;
-    state.srs[wordId] = computeNextSrs(existing, rating);
-    recordActivity(wasNew);
-    if (wasNew && !state.daily.introducedIds.includes(wordId)) {
+  function applyRating(wordId, rating, dir = 'read') {
+    if (!state.srsWrite) state.srsWrite = {};
+    const wasOverallNew = dirStatus(wordId, 'read') === 'new' && dirStatus(wordId, 'write') === 'new';
+    const existing = getSrs(wordId, dir);
+    const next = computeNextSrs(existing, rating);
+    if (dir === 'write') {
+      state.srsWrite[wordId] = next;
+    } else {
+      state.srs[wordId] = next;
+    }
+    recordActivity(wasOverallNew);
+    if (wasOverallNew && !state.daily.introducedIds.includes(wordId)) {
       state.daily.introducedIds.push(wordId);
     }
     saveState();
@@ -668,17 +705,42 @@
     showToast('Swapped unstarted words.');
   }
 
-  function getDueWords(catId = state.ui.selectedCategory) {
+  function getDueItems(catId = state.ui.selectedCategory) {
+    const words = filteredWordsByCategory(catId);
+    const items = [];
+    for (const w of words) {
+      if (isDue(w.id, 'read')) {
+        items.push({ id: w.id, kind: 'review', cardMode: 'flashcard', dir: 'read', fcDir: 'he-en', due: getSrs(w.id, 'read')?.due || 0 });
+      }
+      if (isDue(w.id, 'write')) {
+        items.push({ id: w.id, kind: 'review', cardMode: 'write', dir: 'write', due: getSrs(w.id, 'write')?.due || 0 });
+      }
+    }
+    return items.sort((a, b) => a.due - b.due);
+  }
+
+  function getDueWords(catId = state.ui.selectedCategory, dir = 'any') {
     return filteredWordsByCategory(catId)
-      .filter(w => isDue(w.id))
-      .sort((a, b) => (getSrs(a.id)?.due || 0) - (getSrs(b.id)?.due || 0));
+      .filter(w => isDue(w.id, dir))
+      .sort((a, b) => {
+        const aDue = Math.min(getSrs(a.id, 'read')?.due || Infinity, getSrs(a.id, 'write')?.due || Infinity);
+        const bDue = Math.min(getSrs(b.id, 'read')?.due || Infinity, getSrs(b.id, 'write')?.due || Infinity);
+        return aDue - bDue;
+      });
+  }
+
+  function buildDualItemsForWords(wordList, kind = 'new') {
+    // First learn/review HE→EN (reading), then reinforce EN→HE by writing Hebrew!
+    const readItems = wordList.map(w => ({ id: w.id, kind, cardMode: 'flashcard', dir: 'read', fcDir: 'he-en' }));
+    const writeItems = wordList.map(w => ({ id: w.id, kind, cardMode: 'write', dir: 'write' }));
+    return [...readItems, ...writeItems];
   }
 
   // ---------- Active Study Session ----------
   let session = {
     active: false,
-    mode: 'flashcard', // 'flashcard' | 'quiz'
-    queue: [], // [{ id, kind: 'new' | 'review' | 'requeue' }]
+    mode: 'daily', // 'daily' | 'flashcard' | 'write' | 'quiz'
+    queue: [], // [{ id, kind: 'new' | 'review' | 'requeue', cardMode?: 'flashcard'|'write'|'quiz', dir?: 'read'|'write', fcDir?: 'he-en'|'en-he' }]
     initialTotal: 0,
     completedCount: 0,
     correctCount: 0,
@@ -687,11 +749,27 @@
     flipped: false,
     showRootHint: false,
     showContextHint: false,
+    fcDir: 'he-en',
     quizState: null, // { direction, options, selectedId, answered, wasCorrect }
+    writeState: null, // { input, checked, result, letterHints, showRoot, revealedBlank }
     startedAt: 0,
   };
 
-  function startSession({ mode = 'flashcard', customItems = null, extraNew = false } = {}) {
+  function activeCardMode(item) {
+    if (!item) return session.mode === 'daily' ? 'flashcard' : session.mode;
+    if (session.mode === 'daily') return item.cardMode || 'flashcard';
+    return session.mode;
+  }
+
+  function activeItemDir(item) {
+    const mode = activeCardMode(item);
+    if (mode === 'write') return 'write';
+    if (mode === 'flashcard') return session.fcDir === 'en-he' ? 'write' : 'read';
+    if (mode === 'quiz') return session.quizState?.direction === 'en-he' ? 'write' : 'read';
+    return item?.dir || 'read';
+  }
+
+  function startSession({ mode = 'daily', customItems = null, extraNew = false } = {}) {
     let items = [];
 
     if (customItems && customItems.length) {
@@ -712,7 +790,56 @@
         if (!state.daily.plannedIds.includes(w.id)) state.daily.plannedIds.push(w.id);
       });
       saveState();
-      items = picked.map(w => ({ id: w.id, kind: 'new' }));
+      items = mode === 'daily'
+        ? buildDualItemsForWords(picked, 'new')
+        : picked.map(w => ({ id: w.id, kind: 'new', cardMode: mode, dir: mode === 'write' ? 'write' : 'read' }));
+    } else if (mode === 'write') {
+      const cat = state.ui.selectedCategory;
+      const todayList = ensureDailyQueue();
+      const dueWrite = getDueWords(cat, 'write');
+      const todayNeedsWrite = todayList.filter(w => dirStatus(w.id, 'write') === 'new');
+      const learnedNeedsWrite = filteredWordsByCategory(cat).filter(
+        w => dirStatus(w.id, 'read') !== 'new' && dirStatus(w.id, 'write') === 'new' && !todayNeedsWrite.some(t => t.id === w.id)
+      );
+
+      const seen = new Set();
+      const pushUnique = (w, kind) => {
+        if (seen.has(w.id)) return;
+        seen.add(w.id);
+        items.push({ id: w.id, kind, cardMode: 'write', dir: 'write' });
+      };
+
+      dueWrite.forEach(w => pushUnique(w, 'review'));
+      todayNeedsWrite.forEach(w => pushUnique(w, 'new'));
+      // Add up to 6 already-learned words that haven't been written in Hebrew yet
+      const batchCap = Math.max(6, state.settings.dailyGoal * 2);
+      for (const w of learnedNeedsWrite) {
+        if (items.length >= batchCap) break;
+        pushUnique(w, 'new');
+      }
+      if (!items.length && todayList.length) {
+        todayList.forEach(w => pushUnique(w, 'review'));
+      }
+    } else if (mode === 'daily') {
+      const todayList = ensureDailyQueue();
+      const unlearnedRead = todayList.filter(w => dirStatus(w.id, 'read') === 'new');
+      const needsWriteToday = todayList.filter(w => dirStatus(w.id, 'write') === 'new');
+      const dueItems = getDueItems();
+
+      const newReadIds = new Set(unlearnedRead.map(w => w.id));
+      const newWriteIds = new Set(needsWriteToday.map(w => w.id));
+
+      // 1. New words HE->EN (learn), then EN->HE Write (produce)
+      items = [
+        ...unlearnedRead.map(w => ({ id: w.id, kind: 'new', cardMode: 'flashcard', dir: 'read', fcDir: 'he-en' })),
+        ...needsWriteToday.map(w => ({ id: w.id, kind: 'new', cardMode: 'write', dir: 'write' })),
+        ...dueItems.filter(it => !(it.dir === 'read' && newReadIds.has(it.id)) && !(it.dir === 'write' && newWriteIds.has(it.id))),
+      ];
+
+      // If everything today is already done, let them practice today's words both ways!
+      if (!items.length && todayList.length) {
+        items = buildDualItemsForWords(todayList, 'review');
+      }
     } else {
       const todayList = ensureDailyQueue();
       const unlearnedToday = todayList.filter(w => !state.daily.introducedIds.includes(w.id));
@@ -725,7 +852,6 @@
           .map(w => ({ id: w.id, kind: 'review' })),
       ];
 
-      // If everything today is already done, let them practice today's words again!
       if (!items.length && todayList.length) {
         items = todayList.map(w => ({ id: w.id, kind: 'review' }));
       }
@@ -748,7 +874,9 @@
       flipped: false,
       showRootHint: false,
       showContextHint: false,
+      fcDir: 'he-en',
       quizState: null,
+      writeState: null,
       startedAt: Date.now(),
     };
 
@@ -766,11 +894,30 @@
     session.showRootHint = false;
     session.showContextHint = false;
     session.quizState = null;
+    session.writeState = null;
 
     const item = currentSessionItem();
     if (!item) return;
-    if (session.mode === 'quiz') {
+
+    const mode = activeCardMode(item);
+    if (mode === 'quiz') {
       session.quizState = buildQuizQuestion(wordById(item.id));
+    } else if (mode === 'write') {
+      session.writeState = {
+        input: '',
+        checked: false,
+        result: null,
+        letterHints: 0,
+        showRoot: false,
+        revealedBlank: false,
+      };
+    } else {
+      if (session.mode === 'daily' && item.fcDir) {
+        session.fcDir = item.fcDir;
+      } else {
+        const pref = state.settings.flashcardDirection || 'he-en';
+        session.fcDir = pref === 'mixed' ? (Math.random() < 0.5 ? 'he-en' : 'en-he') : pref;
+      }
     }
   }
 
@@ -815,8 +962,9 @@
     const item = currentSessionItem();
     if (!item) return;
 
-    const wasNew = wordStatus(item.id) === 'new';
-    applyRating(item.id, rating);
+    const dir = activeItemDir(item);
+    const wasNew = dirStatus(item.id, dir) === 'new';
+    applyRating(item.id, rating, dir);
 
     session.ratedCount += 1;
     if (rating >= 3) session.correctCount += 1;
@@ -824,9 +972,12 @@
     session.queue.shift();
 
     if (rating === 1) {
-      // Re-queue inside this session so the user actually learns it
+      // Re-queue inside this session preserving cardMode & dir so the user actually nails it
       const insertAt = Math.min(session.queue.length, 2);
-      session.queue.splice(insertAt, 0, { id: item.id, kind: 'requeue' });
+      session.queue.splice(insertAt, 0, {
+        ...item,
+        kind: 'requeue',
+      });
       showToast('Re-queued for another try shortly.');
     } else {
       session.completedCount += 1;
@@ -845,8 +996,9 @@
     session.quizState.answered = true;
     session.quizState.wasCorrect = isCorrect;
 
-    const wasNew = wordStatus(item.id) === 'new';
-    applyRating(item.id, isCorrect ? 3 : 1);
+    const dir = session.quizState.direction === 'en-he' ? 'write' : 'read';
+    const wasNew = dirStatus(item.id, dir) === 'new';
+    applyRating(item.id, isCorrect ? 3 : 1, dir);
 
     session.ratedCount += 1;
     if (isCorrect) {
@@ -864,10 +1016,76 @@
     session.queue.shift();
     if (!isCorrect) {
       const insertAt = Math.min(session.queue.length, 2);
-      session.queue.splice(insertAt, 0, { id: item.id, kind: 'requeue' });
+      session.queue.splice(insertAt, 0, { ...item, kind: 'requeue' });
     } else {
       session.completedCount += 1;
     }
+    prepareCurrentItem();
+    renderStudyView();
+  }
+
+  function handleWriteSubmit(rawInput, { reveal = false } = {}) {
+    const item = currentSessionItem();
+    const word = item ? wordById(item.id) : null;
+    if (!item || !word || !session.writeState || session.writeState.checked) return;
+
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed && !reveal) {
+      showToast('Type the Hebrew word, or tap Reveal Answer.');
+      const inp = document.getElementById('writeHebrewInput');
+      if (inp) inp.focus();
+      return;
+    }
+
+    const matcher = window.HebrewMatch;
+    const result = matcher
+      ? matcher.checkHebrewAnswer(trimmed, word)
+      : {
+          verdict: stripNiqqud(trimmed) === stripNiqqud(word.hebrew) ? 'exact' : 'wrong',
+          isCorrect: stripNiqqud(trimmed) === stripNiqqud(word.hebrew),
+          matchedTarget: stripNiqqud(word.hebrew),
+          preferredTarget: stripNiqqud(word.hebrew),
+          userNormalized: stripNiqqud(trimmed),
+          diff: [],
+          feedback: stripNiqqud(trimmed) === stripNiqqud(word.hebrew) ? 'Exact match!' : 'Check the spelling below.',
+        };
+
+    session.writeState.input = trimmed;
+    session.writeState.checked = true;
+    session.writeState.revealedBlank = reveal && !trimmed;
+    session.writeState.result = reveal && !trimmed
+      ? { ...result, isCorrect: false, verdict: 'wrong', feedback: 'Study the spelling below — it will come back shortly.' }
+      : result;
+
+    renderStudyView();
+  }
+
+  function suggestedWriteRating(ws) {
+    if (!ws || !ws.result || !ws.result.isCorrect) return 1;
+    if (ws.letterHints > 0 || ws.result.verdict === 'sofit') return 2;
+    return 3;
+  }
+
+  function handleWriteConfirm(rating) {
+    const item = currentSessionItem();
+    if (!item || !session.writeState?.checked) return;
+
+    const wasNew = dirStatus(item.id, 'write') === 'new';
+    applyRating(item.id, rating, 'write');
+
+    session.ratedCount += 1;
+    if (rating >= 3) session.correctCount += 1;
+
+    session.queue.shift();
+    if (rating === 1) {
+      const insertAt = Math.min(session.queue.length, 2);
+      session.queue.splice(insertAt, 0, { ...item, kind: 'requeue', cardMode: 'write', dir: 'write' });
+      showToast('Re-queued to write again shortly.');
+    } else {
+      session.completedCount += 1;
+      if (wasNew) session.newDoneCount += 1;
+    }
+
     prepareCurrentItem();
     renderStudyView();
   }
@@ -916,32 +1134,37 @@
   // ---------- Render: Today View ----------
   function renderTodayView() {
     const todayWords = ensureDailyQueue();
-    const dueWords = getDueWords();
+    const dueItems = getDueItems();
+    const dueReadCount = dueItems.filter(i => i.dir === 'read').length;
+    const dueWriteCount = dueItems.filter(i => i.dir === 'write').length;
     const goal = state.settings.dailyGoal;
     const cat = state.ui.selectedCategory;
 
     const doneTodayCount = state.daily.introducedIds.length;
-    const unstartedToday = todayWords.filter(w => !state.daily.introducedIds.includes(w.id));
-    const goalMet = doneTodayCount >= goal;
+    const unstartedToday = todayWords.filter(w => dirStatus(w.id, 'read') === 'new');
+    const needsWriteToday = todayWords.filter(w => dirStatus(w.id, 'write') === 'new');
+    const goalMet = doneTodayCount >= goal && needsWriteToday.length === 0;
 
     // Hero text
     document.getElementById('todayDateLabel').textContent = formatPrettyDate();
-    if (goalMet && dueWords.length === 0) {
+    if (goalMet && dueItems.length === 0) {
       document.getElementById('heroTitle').textContent = `Daily goal complete! ${doneTodayCount} words learned today.`;
-      document.getElementById('heroSubtitle').textContent = 'Great rhythm. Come back tomorrow for fresh words, or learn another batch right now.';
-    } else if (goalMet && dueWords.length > 0) {
-      document.getElementById('heroTitle').textContent = `${doneTodayCount} new words done · ${dueWords.length} review${dueWords.length === 1 ? '' : 's'} due`;
-      document.getElementById('heroSubtitle').textContent = 'You hit your daily new-word goal! Knock out a quick spaced-repetition review to lock them in.';
+      document.getElementById('heroSubtitle').textContent = 'Both HE→EN reading and Hebrew writing are caught up. Learn another batch or practice writing anytime.';
+    } else if (goalMet && dueItems.length > 0) {
+      document.getElementById('heroTitle').textContent = `${doneTodayCount} new words done · ${dueItems.length} review${dueItems.length === 1 ? '' : 's'} due`;
+      document.getElementById('heroSubtitle').textContent = `${dueReadCount} reading + ${dueWriteCount} Hebrew writing review${dueItems.length === 1 ? '' : 's'} ready to lock in.`;
     } else {
       const rem = Math.max(0, unstartedToday.length);
       document.getElementById('heroTitle').textContent =
         rem > 0
           ? `Ready for today’s ${rem} word${rem === 1 ? '' : 's'}?`
-          : `Ready for your daily Hebrew practice?`;
+          : needsWriteToday.length > 0
+            ? `${needsWriteToday.length} word${needsWriteToday.length === 1 ? '' : 's'} left to write in Hebrew`
+            : `Ready for your daily Hebrew practice?`;
       document.getElementById('heroSubtitle').textContent =
-        dueWords.length > 0
-          ? `${rem} new word${rem === 1 ? '' : 's'} queued plus ${dueWords.length} due review${dueWords.length === 1 ? '' : 's'} from earlier days.`
-          : 'Short daily practice with spaced repetition so words stick from Parashah, Sifsei Chaim, and work.';
+        dueItems.length > 0
+          ? `Practice HE→EN and write in Hebrew — plus ${dueItems.length} due review${dueItems.length === 1 ? '' : 's'} (${dueReadCount} read · ${dueWriteCount} write).`
+          : 'Daily dual-direction practice: learn Hebrew→English first, then write each word in Hebrew yourself.';
     }
 
     // Ring
@@ -950,25 +1173,36 @@
     document.getElementById('goalRingFg').style.strokeDashoffset = String(circ * (1 - pct));
     document.getElementById('goalRingNum').textContent = `${doneTodayCount}/${goal}`;
     document.getElementById('goalMiniMeta').textContent =
-      dueWords.length > 0 ? `${dueWords.length} review${dueWords.length === 1 ? '' : 's'} due` : 'No reviews due';
+      dueItems.length > 0
+        ? `${dueItems.length} due (${dueReadCount} read · ${dueWriteCount} write)`
+        : 'No reviews due';
 
     // CTA buttons
     const startBtn = document.getElementById('startDailyBtn');
     const learnMoreBtn = document.getElementById('learnMoreBtn');
-    if (unstartedToday.length > 0 && dueWords.length > 0) {
-      startBtn.textContent = `Start Session (${unstartedToday.length + dueWords.length})`;
-    } else if (unstartedToday.length > 0) {
-      startBtn.textContent = `Learn Today’s ${unstartedToday.length} Word${unstartedToday.length === 1 ? '' : 's'}`;
-    } else if (dueWords.length > 0) {
-      startBtn.textContent = `Review Due (${dueWords.length})`;
+    const newReadIds = new Set(unstartedToday.map(w => w.id));
+    const newWriteIds = new Set(needsWriteToday.map(w => w.id));
+    const extraDueCount = dueItems.filter(
+      it => !(it.dir === 'read' && newReadIds.has(it.id)) && !(it.dir === 'write' && newWriteIds.has(it.id))
+    ).length;
+    const totalDailyCards = unstartedToday.length + needsWriteToday.length + extraDueCount;
+
+    if (totalDailyCards > 0) {
+      startBtn.textContent = `Start Daily Session (${totalDailyCards})`;
     } else {
       startBtn.textContent = 'Practice Today’s Words';
+    }
+
+    const writeBtn = document.getElementById('startWriteBtn');
+    if (writeBtn) {
+      const writeReadyCount = dueWriteCount + needsWriteToday.length;
+      writeBtn.textContent = writeReadyCount > 0 ? `✎ Write Hebrew (${writeReadyCount})` : '✎ Write Hebrew';
     }
 
     const moreAvailable = filteredWordsByCategory(cat).some(
       w => wordStatus(w.id) === 'new' && !state.daily.introducedIds.includes(w.id)
     );
-    learnMoreBtn.classList.toggle('hidden', !(goalMet && moreAvailable));
+    learnMoreBtn.classList.toggle('hidden', !(doneTodayCount >= goal && moreAvailable));
     learnMoreBtn.textContent = `+ Learn ${goal} More`;
 
     // Category Filter Strip
@@ -1010,20 +1244,28 @@
       `;
     } else {
       grid.innerHTML = todayWords.map(w => {
-        const done = state.daily.introducedIds.includes(w.id);
+        const rSt = dirStatus(w.id, 'read');
+        const wSt = dirStatus(w.id, 'write');
+        const readDone = rSt !== 'new';
+        const writeDone = wSt !== 'new';
+        const bothDone = readDone && writeDone;
         const st = wordStatus(w.id);
-        const badgeText = done ? 'Done today' : st === 'new' ? 'New' : st;
-        const badgeCls = done ? 'status-done' : `status-${st}`;
+        const badgeText = bothDone ? 'Read & Written' : readDone ? 'Needs write' : st === 'new' ? 'New' : st;
+        const badgeCls = bothDone ? 'status-done' : readDone ? 'status-learning' : `status-${st}`;
         return `
-          <div class="daily-word-card ${done ? 'is-done' : ''}" data-id="${escapeHtml(w.id)}" role="button" tabindex="0">
+          <div class="daily-word-card ${bothDone ? 'is-done' : ''}" data-id="${escapeHtml(w.id)}" role="button" tabindex="0">
             <div class="daily-card-top">
               <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
               <span class="status-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
             </div>
             <div class="daily-card-he" dir="rtl">${escapeHtml(displayHe(w.hebrew))}</div>
             ${state.settings.showTranslit && w.transliteration ? `<div class="daily-card-translit">${escapeHtml(w.transliteration)}</div>` : ''}
-            <div class="daily-card-en ${done ? '' : 'hidden-hint'}">
-              ${done ? escapeHtml(w.english) : 'Click to study'}
+            <div class="daily-card-dirs">
+              <span class="dir-pill st-${rSt}">${readDone ? '✓' : '○'} Read</span>
+              <span class="dir-pill st-${wSt}">${writeDone ? '✓' : '○'} Write</span>
+            </div>
+            <div class="daily-card-en ${readDone ? '' : 'hidden-hint'}">
+              ${readDone ? escapeHtml(w.english) : 'Click to study'}
             </div>
           </div>
         `;
@@ -1032,11 +1274,12 @@
       grid.querySelectorAll('.daily-word-card').forEach(card => {
         const openCard = () => {
           const id = card.dataset.id;
-          const ordered = [
-            { id, kind: wordStatus(id) === 'new' ? 'new' : 'review' },
-            ...todayWords.filter(w => w.id !== id).map(w => ({ id: w.id, kind: wordStatus(w.id) === 'new' ? 'new' : 'review' })),
-          ];
-          startSession({ mode: 'flashcard', customItems: ordered });
+          const orderedWords = [wordById(id), ...todayWords.filter(w => w.id !== id)].filter(Boolean);
+          const customItems = buildDualItemsForWords(orderedWords, 'review').map(it => ({
+            ...it,
+            kind: dirStatus(it.id, it.dir) === 'new' ? 'new' : 'review',
+          }));
+          startSession({ mode: 'daily', customItems });
         };
         card.addEventListener('click', openCard);
         card.addEventListener('keydown', e => {
@@ -1055,15 +1298,20 @@
 
     // Stats Row
     const learnedCount = state.words.filter(w => wordStatus(w.id) !== 'new').length;
+    const writtenCount = state.words.filter(w => dirStatus(w.id, 'write') !== 'new').length;
     const masteredCount = state.words.filter(w => wordStatus(w.id) === 'mastered').length;
-    const totalDueAll = state.words.filter(w => isDue(w.id)).length;
+    const allDueRead = state.words.filter(w => isDue(w.id, 'read')).length;
+    const allDueWrite = state.words.filter(w => isDue(w.id, 'write')).length;
+    const totalDueAll = allDueRead + allDueWrite;
     const streak = computeStreak();
 
     document.getElementById('statLearned').textContent = learnedCount;
-    document.getElementById('statLearnedFoot').textContent = `of ${state.words.length} total words`;
+    document.getElementById('statLearnedFoot').textContent = `${writtenCount} written · of ${state.words.length}`;
     document.getElementById('statMastered').textContent = masteredCount;
     document.getElementById('statDue').textContent = totalDueAll;
-    document.getElementById('statDueFoot').textContent = totalDueAll ? 'ready to review' : 'all caught up';
+    document.getElementById('statDueFoot').textContent = totalDueAll
+      ? `${allDueRead} read · ${allDueWrite} write`
+      : 'all caught up';
     document.getElementById('statStreakFoot').textContent =
       streak > 0 ? `${streak}-day streak active` : 'Start your streak today';
 
@@ -1130,11 +1378,12 @@
     const text = document.getElementById('studyProgressText');
     const shortcuts = document.getElementById('studyShortcuts');
 
+    const item = currentSessionItem();
+    const curMode = activeCardMode(item);
     document.querySelectorAll('.mode-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.mode === session.mode);
+      b.classList.toggle('active', b.dataset.mode === curMode);
     });
 
-    const item = currentSessionItem();
     if (!item) {
       // Session Complete!
       fill.style.width = '100%';
@@ -1168,12 +1417,20 @@
           </div>
           <div class="complete-actions">
             ${moreNew ? `<button class="btn btn-primary btn-lg" id="compMoreBtn" type="button">+ Learn ${state.settings.dailyGoal} More</button>` : ''}
+            <button class="btn btn-secondary btn-lg" id="compWriteBtn" type="button">✎ Write Today’s Words</button>
             <button class="btn btn-secondary btn-lg" id="compQuizBtn" type="button">Quiz Today’s Words</button>
             <button class="btn btn-ghost btn-lg" id="compHomeBtn" type="button">Back to Today</button>
           </div>
         </div>
       `;
       document.getElementById('compHomeBtn').addEventListener('click', () => switchView('today'));
+      document.getElementById('compWriteBtn').addEventListener('click', () => {
+        const words = ensureDailyQueue();
+        startSession({
+          mode: 'write',
+          customItems: words.map(w => ({ id: w.id, kind: 'review', cardMode: 'write', dir: 'write' })),
+        });
+      });
       document.getElementById('compQuizBtn').addEventListener('click', () => {
         const words = ensureDailyQueue();
         startSession({
@@ -1182,7 +1439,7 @@
         });
       });
       const moreBtn = document.getElementById('compMoreBtn');
-      if (moreBtn) moreBtn.addEventListener('click', () => startSession({ mode: session.mode, extraNew: true }));
+      if (moreBtn) moreBtn.addEventListener('click', () => startSession({ mode: 'daily', extraNew: true }));
       return;
     }
 
@@ -1199,11 +1456,18 @@
       return;
     }
 
-    if (session.mode === 'quiz') {
+    if (curMode === 'quiz') {
       renderQuizCard(stage, word, item);
       shortcuts.innerHTML = `
         <span><kbd>1</kbd>–<kbd>4</kbd> Choose</span>
         <span><kbd>Enter</kbd> Next</span>
+        <span><kbd>N</kbd> Niqqud</span>
+        <span><kbd>T</kbd> Translit</span>
+      `;
+    } else if (curMode === 'write') {
+      renderWriteCard(stage, word, item);
+      shortcuts.innerHTML = `
+        <span><kbd>Enter</kbd> Check / Next</span>
         <span><kbd>N</kbd> Niqqud</span>
         <span><kbd>T</kbd> Translit</span>
       `;
@@ -1220,7 +1484,9 @@
   }
 
   function renderFlashcard(stage, word, item) {
-    const srs = getSrs(word.id);
+    const isEnToHe = session.fcDir === 'en-he';
+    const dir = isEnToHe ? 'write' : 'read';
+    const srs = getSrs(word.id, dir);
     const kindLabel = item.kind === 'requeue' ? 'Retry' : item.kind === 'new' ? 'New' : 'Review';
     const kindCls = item.kind === 'requeue' ? 'status-due' : item.kind === 'new' ? 'status-new' : 'status-learning';
 
@@ -1233,35 +1499,65 @@
             <span class="cat-pill ${catPillClass(word.category)}">${escapeHtml(word.category)}</span>
             ${word.source ? `<span class="fc-source">${escapeHtml(word.source)}</span>` : ''}
           </div>
-          <span class="fc-queue-tag ${kindCls}">${kindLabel}</span>
+          <div class="fc-meta-left">
+            <span class="fc-dir-chip">${isEnToHe ? 'EN → HE' : 'HE → EN'}</span>
+            <span class="fc-queue-tag ${kindCls}">${kindLabel}</span>
+          </div>
         </div>
 
         <div class="fc-center">
-          <div class="fc-hebrew" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
-          ${(state.settings.showTranslit || showBack) && word.transliteration
-            ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>`
-            : ''}
-
-          ${!showBack ? `
-            <div class="fc-hints">
-              ${word.root ? `<button type="button" class="hint-btn" id="hintRootBtn">${session.showRootHint ? `שֹׁרֶשׁ: ${escapeHtml(word.root)}` : 'Show Root (שֹׁרֶשׁ)'}</button>` : ''}
-              ${word.exampleHe ? `<button type="button" class="hint-btn" id="hintContextBtn">${session.showContextHint ? 'Hide Context' : 'Show Example Hint'}</button>` : ''}
-            </div>
-            ${session.showContextHint && word.exampleHe ? `<div class="hint-reveal-box" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>` : ''}
-          ` : `
-            <hr class="fc-divider" />
-            <div class="fc-meaning">${escapeHtml(word.english)}</div>
-            <div class="fc-badges">
-              ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
-              ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
-            </div>
-            ${word.exampleHe ? `
-              <div class="fc-example">
-                <div class="fc-ex-he" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>
-                ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+          ${isEnToHe ? `
+            <div class="fc-front-en">${escapeHtml(word.english)}</div>
+            ${word.pos ? `<div class="fc-badges"><span class="info-chip">${escapeHtml(word.pos)}</span></div>` : ''}
+            ${!showBack ? `
+              <div class="fc-hints">
+                ${word.root ? `<button type="button" class="hint-btn" id="hintRootBtn">${session.showRootHint ? `שֹׁרֶשׁ: ${escapeHtml(word.root)}` : 'Show Root (שֹׁרֶשׁ)'}</button>` : ''}
+                ${word.exampleEn ? `<button type="button" class="hint-btn" id="hintContextBtn">${session.showContextHint ? 'Hide Context' : 'Show Example Hint'}</button>` : ''}
               </div>
-            ` : ''}
-            ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+              ${session.showContextHint && word.exampleEn ? `<div class="hint-reveal-box">${escapeHtml(word.exampleEn)}</div>` : ''}
+            ` : `
+              <hr class="fc-divider" />
+              <div class="fc-back-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+              ${word.transliteration ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>` : ''}
+              <div class="fc-badges">
+                ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
+                ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
+              </div>
+              ${word.exampleHe ? `
+                <div class="fc-example">
+                  <div class="fc-ex-he" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>
+                  ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+                </div>
+              ` : ''}
+              ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+            `}
+          ` : `
+            <div class="fc-hebrew" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+            ${(state.settings.showTranslit || showBack) && word.transliteration
+              ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>`
+              : ''}
+
+            ${!showBack ? `
+              <div class="fc-hints">
+                ${word.root ? `<button type="button" class="hint-btn" id="hintRootBtn">${session.showRootHint ? `שֹׁרֶשׁ: ${escapeHtml(word.root)}` : 'Show Root (שֹׁרֶשׁ)'}</button>` : ''}
+                ${word.exampleHe ? `<button type="button" class="hint-btn" id="hintContextBtn">${session.showContextHint ? 'Hide Context' : 'Show Example Hint'}</button>` : ''}
+              </div>
+              ${session.showContextHint && word.exampleHe ? `<div class="hint-reveal-box" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>` : ''}
+            ` : `
+              <hr class="fc-divider" />
+              <div class="fc-meaning">${escapeHtml(word.english)}</div>
+              <div class="fc-badges">
+                ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
+                ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
+              </div>
+              ${word.exampleHe ? `
+                <div class="fc-example">
+                  <div class="fc-ex-he" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>
+                  ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+                </div>
+              ` : ''}
+              ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+            `}
           `}
         </div>
 
@@ -1334,6 +1630,197 @@
     stage.querySelectorAll('.rate-btn').forEach(btn => {
       btn.addEventListener('click', () => handleRateCard(Number(btn.dataset.rate)));
     });
+  }
+
+  function renderWriteCard(stage, word, item) {
+    const ws = session.writeState || {
+      input: '',
+      checked: false,
+      result: null,
+      letterHints: 0,
+      showRoot: false,
+      revealedBlank: false,
+    };
+    session.writeState = ws;
+
+    const srsWrite = getSrs(word.id, 'write');
+    const kindLabel = item.kind === 'requeue' ? 'Retry' : item.kind === 'new' ? 'New' : 'Review';
+    const kindCls = item.kind === 'requeue' ? 'status-due' : item.kind === 'new' ? 'status-new' : 'status-learning';
+
+    const matcher = window.HebrewMatch;
+    const hintObj = ws.letterHints > 0 && matcher ? matcher.buildLetterHint(word, ws.letterHints) : null;
+    const totalLetters = matcher ? matcher.buildLetterHint(word, 0).total : stripNiqqud(word.hebrew).length;
+    const canRevealMore = ws.letterHints < totalLetters;
+
+    let diffHtml = '';
+    if (ws.checked && ws.result && !ws.revealedBlank && ws.result.verdict !== 'exact' && ws.result.diff && ws.result.diff.length) {
+      diffHtml = `
+        <div class="write-diff-wrap">
+          <div class="write-diff-label">Your spelling check</div>
+          <div class="write-diff-strip" dir="rtl">
+            ${ws.result.diff.map(op => {
+              if (op.status === 'ok') return `<span class="diff-ch ok">${escapeHtml(op.char)}</span>`;
+              if (op.status === 'wrong') return `<span class="diff-ch wrong" title="Typed ${escapeHtml(op.char)}, expected ${escapeHtml(op.expected || '')}">${escapeHtml(op.char)}</span><span class="diff-ch missing">${escapeHtml(op.expected || '')}</span>`;
+              if (op.status === 'missing') return `<span class="diff-ch missing" title="Missing letter">${escapeHtml(op.char)}</span>`;
+              return `<span class="diff-ch extra" title="Extra letter">${escapeHtml(op.char)}</span>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    const res = ws.result;
+    const suggested = suggestedWriteRating(ws);
+    const badgeCls = !res ? '' : res.verdict === 'exact' || res.verdict === 'ktiv' ? 'ok' : res.verdict === 'sofit' ? 'warn' : 'err';
+
+    stage.innerHTML = `
+      <div class="write-card">
+        <div class="fc-meta">
+          <div class="fc-meta-left">
+            <span class="cat-pill ${catPillClass(word.category)}">${escapeHtml(word.category)}</span>
+            ${word.source ? `<span class="fc-source">${escapeHtml(word.source)}</span>` : ''}
+          </div>
+          <div class="fc-meta-left">
+            <span class="fc-dir-chip">EN → HE · Write</span>
+            <span class="fc-queue-tag ${kindCls}">${kindLabel}</span>
+          </div>
+        </div>
+
+        <div class="write-prompt-box">
+          <div class="quiz-dir-label">Write in Hebrew</div>
+          <div class="write-prompt-en">${escapeHtml(word.english)}</div>
+          <div class="fc-badges" style="margin-top:8px">
+            ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
+            ${state.settings.showTranslit && word.transliteration ? `<span class="info-chip">${escapeHtml(word.transliteration)}</span>` : ''}
+          </div>
+
+          ${!ws.checked ? `
+            <div class="fc-hints">
+              ${word.root ? `<button type="button" class="hint-btn" id="writeRootHintBtn">${ws.showRoot ? `שֹׁרֶשׁ: ${escapeHtml(word.root)}` : 'Root hint (שֹׁרֶשׁ)'}</button>` : ''}
+              <button type="button" class="hint-btn" id="writeLetterHintBtn" ${canRevealMore ? '' : 'disabled'}>
+                ${ws.letterHints === 0 ? 'Reveal 1st letter' : canRevealMore ? `Next letter (${ws.letterHints}/${totalLetters})` : 'All letters shown'}
+              </button>
+            </div>
+            ${hintObj ? `<div class="write-letter-mask" dir="rtl">${escapeHtml(hintObj.display)}</div>` : ''}
+          ` : ''}
+        </div>
+
+        ${!ws.checked ? `
+          <form id="writeAnswerForm" class="write-form" autocomplete="off">
+            <input
+              type="text"
+              id="writeHebrewInput"
+              class="write-he-input"
+              dir="rtl"
+              lang="he"
+              inputmode="text"
+              enterkeyhint="done"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="הקלד בעברית…"
+              value="${escapeHtml(ws.input)}"
+            />
+            <div class="write-actions">
+              <button type="submit" class="btn btn-primary btn-lg" id="writeCheckBtn">Check Answer</button>
+              <button type="button" class="btn btn-ghost" id="writeRevealBtn">Reveal Answer</button>
+            </div>
+          </form>
+        ` : `
+          <div class="write-result-box">
+            <span class="quiz-result-badge ${badgeCls}">${escapeHtml(res.feedback)}</span>
+            ${diffHtml}
+            <div class="write-answer-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+            ${word.transliteration ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>` : ''}
+            <div class="fc-badges">
+              ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
+              ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
+            </div>
+            ${word.exampleHe ? `
+              <div class="fc-example">
+                <div class="fc-ex-he" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>
+                ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+              </div>
+            ` : ''}
+            ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+          </div>
+        `}
+      </div>
+
+      ${ws.checked ? (
+        res.isCorrect ? `
+          <div class="write-rate-bar">
+            <button type="button" class="rate-btn rate-hard ${suggested === 2 ? 'is-suggested' : ''}" data-write-rate="2">
+              <span class="rate-label">Hard</span>
+              <span class="rate-int">${formatIntervalPreview(srsWrite, 2)}</span>
+            </button>
+            <button type="button" class="rate-btn rate-good ${suggested === 3 ? 'is-suggested' : ''}" data-write-rate="3">
+              <span class="rate-label">Good</span>
+              <span class="rate-int">${formatIntervalPreview(srsWrite, 3)}</span>
+            </button>
+            <button type="button" class="rate-btn rate-easy ${suggested === 4 ? 'is-suggested' : ''}" data-write-rate="4">
+              <span class="rate-label">Easy</span>
+              <span class="rate-int">${formatIntervalPreview(srsWrite, 4)}</span>
+            </button>
+          </div>
+        ` : `
+          <div class="write-next-bar">
+            <button type="button" class="btn btn-primary btn-lg" id="writeRequeueBtn">Re-queue &amp; Next →</button>
+            ${!ws.revealedBlank ? `<button type="button" class="btn btn-ghost" id="writeOverrideBtn">Override: Mark Good</button>` : ''}
+          </div>
+        `
+      ) : ''}
+    `;
+
+    if (!ws.checked) {
+      const inp = document.getElementById('writeHebrewInput');
+      if (inp) {
+        inp.addEventListener('input', e => {
+          ws.input = e.target.value;
+        });
+        setTimeout(() => inp.focus(), 30);
+      }
+
+      const form = document.getElementById('writeAnswerForm');
+      if (form) {
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          handleWriteSubmit(inp ? inp.value : ws.input);
+        });
+      }
+
+      const revealBtn = document.getElementById('writeRevealBtn');
+      if (revealBtn) {
+        revealBtn.addEventListener('click', () => handleWriteSubmit(inp ? inp.value : ws.input, { reveal: true }));
+      }
+
+      const rootBtn = document.getElementById('writeRootHintBtn');
+      if (rootBtn) {
+        rootBtn.addEventListener('click', () => {
+          ws.showRoot = !ws.showRoot;
+          renderStudyView();
+        });
+      }
+
+      const letterBtn = document.getElementById('writeLetterHintBtn');
+      if (letterBtn) {
+        letterBtn.addEventListener('click', () => {
+          if (ws.letterHints < totalLetters) {
+            ws.letterHints += 1;
+            renderStudyView();
+          }
+        });
+      }
+    } else {
+      stage.querySelectorAll('[data-write-rate]').forEach(btn => {
+        btn.addEventListener('click', () => handleWriteConfirm(Number(btn.dataset.writeRate)));
+      });
+      const requeueBtn = document.getElementById('writeRequeueBtn');
+      if (requeueBtn) requeueBtn.addEventListener('click', () => handleWriteConfirm(1));
+      const overrideBtn = document.getElementById('writeOverrideBtn');
+      if (overrideBtn) overrideBtn.addEventListener('click', () => handleWriteConfirm(3));
+    }
   }
 
   function renderQuizCard(stage, word, item) {
@@ -1440,7 +1927,11 @@
     let list = [...state.words];
 
     if (cat !== 'all') list = list.filter(w => w.category === cat);
-    if (statusFilter !== 'all') list = list.filter(w => wordStatus(w.id) === statusFilter);
+    if (statusFilter === 'needs-write') {
+      list = list.filter(w => dirStatus(w.id, 'write') === 'new');
+    } else if (statusFilter !== 'all') {
+      list = list.filter(w => wordStatus(w.id) === statusFilter);
+    }
     if (searchRaw) {
       list = list.filter(w => {
         const hePlain = stripNiqqud(w.hebrew).toLowerCase();
@@ -1465,13 +1956,14 @@
     } else if (sortBy === 'english') {
       list.sort((a, b) => (a.english || '').localeCompare(b.english || ''));
     } else if (sortBy === 'due') {
-      list.sort((a, b) => (getSrs(a.id)?.due || Infinity) - (getSrs(b.id)?.due || Infinity));
+      const nextDue = id => Math.min(getSrs(id, 'read')?.due || Infinity, getSrs(id, 'write')?.due || Infinity);
+      list.sort((a, b) => nextDue(a.id) - nextDue(b.id));
     } else if (sortBy === 'recent') {
       list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     }
 
     document.getElementById('libraryCountSub').textContent =
-      `Showing ${list.length} of ${state.words.length} words — click any word to study or edit.`;
+      `Showing ${list.length} of ${state.words.length} words — click any word to study, or ✎ to practice writing it.`;
 
     const container = document.getElementById('libraryList');
     if (!list.length) {
@@ -1480,9 +1972,11 @@
     }
 
     container.innerHTML = list.map(w => {
-      const st = wordStatus(w.id);
-      const intervalTxt = formatWordInterval(w.id);
+      const rSt = dirStatus(w.id, 'read');
+      const wSt = dirStatus(w.id, 'write');
       const pinned = state.daily.plannedIds.includes(w.id) && !state.daily.introducedIds.includes(w.id);
+      const rInt = formatWordInterval(w.id, 'read');
+      const wInt = formatWordInterval(w.id, 'write');
       return `
         <div class="lib-row" data-id="${escapeHtml(w.id)}">
           <div class="lib-he-wrap">
@@ -1501,9 +1995,13 @@
             <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
           </div>
           <div class="lib-status-col">
-            <span class="status-badge status-${st}">${st}${intervalTxt ? ` · ${intervalTxt}` : ''}</span>
+            <div class="dual-dots">
+              <span class="dir-pill st-${rSt}" title="Hebrew → English: ${rSt}${rInt ? ` (${rInt})` : ''}">Read${rSt === 'mastered' ? ' ✓' : rSt === 'due' ? ' !' : ''}</span>
+              <span class="dir-pill st-${wSt}" title="Write Hebrew: ${wSt}${wInt ? ` (${wInt})` : ''}">Write${wSt === 'mastered' ? ' ✓' : wSt === 'due' ? ' !' : ''}</span>
+            </div>
           </div>
           <div class="lib-actions">
+            <button type="button" class="mini-action" data-act="write" title="Practice writing in Hebrew">✎</button>
             <button type="button" class="mini-action" data-act="pin" title="${pinned ? 'In today’s queue' : 'Pin to today’s queue'}">${pinned ? '★' : '☆'}</button>
             <button type="button" class="mini-action" data-act="edit" title="Edit word">Edit</button>
             <button type="button" class="mini-action danger" data-act="delete" title="Delete word">×</button>
@@ -1514,6 +2012,13 @@
 
     container.querySelectorAll('.lib-row').forEach(row => {
       const id = row.dataset.id;
+      row.querySelector('[data-act="write"]').addEventListener('click', e => {
+        e.stopPropagation();
+        startSession({
+          mode: 'write',
+          customItems: [{ id, kind: dirStatus(id, 'write') === 'new' ? 'new' : 'review', cardMode: 'write', dir: 'write' }],
+        });
+      });
       row.querySelector('[data-act="pin"]').addEventListener('click', e => {
         e.stopPropagation();
         if (!state.daily.plannedIds.includes(id)) {
@@ -1538,6 +2043,7 @@
           if (!Array.isArray(state.deletedIds)) state.deletedIds = [];
           if (!state.deletedIds.includes(id)) state.deletedIds.push(id);
           delete state.srs[id];
+          if (state.srsWrite) delete state.srsWrite[id];
           state.daily.plannedIds = state.daily.plannedIds.filter(x => x !== id);
           state.daily.introducedIds = state.daily.introducedIds.filter(x => x !== id);
           saveState();
@@ -1547,7 +2053,13 @@
         }
       });
       row.addEventListener('click', () => {
-        startSession({ mode: 'flashcard', customItems: [{ id, kind: wordStatus(id) === 'new' ? 'new' : 'review' }] });
+        const word = wordById(id);
+        if (!word) return;
+        const customItems = buildDualItemsForWords([word], 'review').map(it => ({
+          ...it,
+          kind: dirStatus(it.id, it.dir) === 'new' ? 'new' : 'review',
+        }));
+        startSession({ mode: 'daily', customItems });
       });
     });
   }
@@ -1622,6 +2134,8 @@
     document.getElementById('settingDailyGoal').textContent = state.settings.dailyGoal;
     document.getElementById('settingNiqqud').checked = state.settings.showNiqqud;
     document.getElementById('settingTranslit').checked = state.settings.showTranslit;
+    const fcDirEl = document.getElementById('settingFlashcardDir');
+    if (fcDirEl) fcDirEl.value = state.settings.flashcardDirection || 'he-en';
     document.getElementById('settingQuizDir').value = state.settings.quizDirection;
     document.getElementById('settingDark').checked = state.settings.theme === 'dark';
     renderSyncSettings();
@@ -1704,9 +2218,13 @@
     }
 
     // Today actions
-    document.getElementById('startDailyBtn').addEventListener('click', () => startSession({ mode: 'flashcard' }));
+    document.getElementById('startDailyBtn').addEventListener('click', () => startSession({ mode: 'daily' }));
+    const startWriteBtn = document.getElementById('startWriteBtn');
+    if (startWriteBtn) {
+      startWriteBtn.addEventListener('click', () => startSession({ mode: 'write' }));
+    }
     document.getElementById('startQuizBtn').addEventListener('click', () => startSession({ mode: 'quiz' }));
-    document.getElementById('learnMoreBtn').addEventListener('click', () => startSession({ mode: 'flashcard', extraNew: true }));
+    document.getElementById('learnMoreBtn').addEventListener('click', () => startSession({ mode: 'daily', extraNew: true }));
     document.getElementById('shuffleTodayBtn').addEventListener('click', swapUnstartedTodayWords);
 
     // Study actions
@@ -1714,7 +2232,7 @@
     document.querySelectorAll('.mode-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const nextMode = btn.dataset.mode;
-        if (nextMode !== session.mode) {
+        if (nextMode !== activeCardMode(currentSessionItem()) || session.mode === 'daily') {
           session.mode = nextMode;
           prepareCurrentItem();
           renderStudyView();
@@ -1758,6 +2276,13 @@
       saveState({ isSettings: true });
       syncHeaderToggles();
     });
+    const fcDirSel = document.getElementById('settingFlashcardDir');
+    if (fcDirSel) {
+      fcDirSel.addEventListener('change', e => {
+        state.settings.flashcardDirection = e.target.value;
+        saveState({ isSettings: true });
+      });
+    }
     document.getElementById('settingQuizDir').addEventListener('change', e => {
       state.settings.quizDirection = e.target.value;
       saveState({ isSettings: true });
@@ -1917,6 +2442,7 @@
     document.getElementById('resetProgressBtn').addEventListener('click', () => {
       if (!confirm('Reset all spaced-repetition intervals, streak, and daily progress? Your custom words will be kept.')) return;
       state.srs = {};
+      state.srsWrite = {};
       state.activity = {};
       state.daily = { date: todayKey(), plannedIds: [], introducedIds: [] };
       saveState({ isReset: true });
@@ -1992,9 +2518,11 @@
         return;
       }
 
-      if (activeView !== 'study' || !currentSessionItem()) return;
+      const curItem = currentSessionItem();
+      if (activeView !== 'study' || !curItem) return;
+      const curMode = activeCardMode(curItem);
 
-      if (session.mode === 'flashcard') {
+      if (curMode === 'flashcard') {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
           if (!session.flipped) {
@@ -2007,7 +2535,16 @@
           session.showRootHint = !session.showRootHint;
           renderStudyView();
         }
-      } else if (session.mode === 'quiz') {
+      } else if (curMode === 'write') {
+        const ws = session.writeState;
+        if (!ws || !ws.checked) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleWriteConfirm(suggestedWriteRating(ws));
+        } else if (ws.result?.isCorrect && ['2', '3', '4'].includes(e.key)) {
+          handleWriteConfirm(Number(e.key));
+        }
+      } else if (curMode === 'quiz') {
         const q = session.quizState;
         if (!q) return;
         if (!q.answered && ['1', '2', '3', '4'].includes(e.key)) {

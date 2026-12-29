@@ -67,6 +67,7 @@
       version: state.version || 1,
       words: state.words || [],
       srs: state.srs || {},
+      srsWrite: state.srsWrite || {},
       deletedIds: state.deletedIds || [],
       settings: state.settings || {},
       ui: state.ui || {},
@@ -214,31 +215,37 @@
 
     const validWordIds = new Set(mergedWords.map(w => w.id));
 
-    // 3. SRS: per-word latest lastReviewed wins
-    const mergedSrs = {};
-    const localSrs = local.srs || {};
-    const remoteSrs = remote.srs || {};
-    const allSrsIds = new Set([...Object.keys(localSrs), ...Object.keys(remoteSrs)]);
-    for (const id of allSrsIds) {
-      if (!validWordIds.has(id)) continue;
-      const lr = localSrs[id];
-      const rr = remoteSrs[id];
-      if (!lr) {
-        mergedSrs[id] = { ...rr };
-      } else if (!rr) {
-        mergedSrs[id] = { ...lr };
-      } else {
-        const lRev = lr.lastReviewed || 0;
-        const rRev = rr.lastReviewed || 0;
-        if (lRev !== rRev) {
-          mergedSrs[id] = lRev > rRev ? { ...lr } : { ...rr };
-        } else if ((lr.reps || 0) !== (rr.reps || 0)) {
-          mergedSrs[id] = (lr.reps || 0) > (rr.reps || 0) ? { ...lr } : { ...rr };
+    // 3. SRS (HE→EN reading & EN→HE writing): per-word latest lastReviewed wins
+    const mergeSrsMaps = (localMap, remoteMap) => {
+      const out = {};
+      const lMap = localMap || {};
+      const rMap = remoteMap || {};
+      const allIds = new Set([...Object.keys(lMap), ...Object.keys(rMap)]);
+      for (const id of allIds) {
+        if (!validWordIds.has(id)) continue;
+        const lr = lMap[id];
+        const rr = rMap[id];
+        if (!lr) {
+          out[id] = { ...rr };
+        } else if (!rr) {
+          out[id] = { ...lr };
         } else {
-          mergedSrs[id] = (lr.interval || 0) >= (rr.interval || 0) ? { ...lr } : { ...rr };
+          const lRev = lr.lastReviewed || 0;
+          const rRev = rr.lastReviewed || 0;
+          if (lRev !== rRev) {
+            out[id] = lRev > rRev ? { ...lr } : { ...rr };
+          } else if ((lr.reps || 0) !== (rr.reps || 0)) {
+            out[id] = (lr.reps || 0) > (rr.reps || 0) ? { ...lr } : { ...rr };
+          } else {
+            out[id] = (lr.interval || 0) >= (rr.interval || 0) ? { ...lr } : { ...rr };
+          }
         }
       }
-    }
+      return out;
+    };
+
+    const mergedSrs = mergeSrsMaps(local.srs, remote.srs);
+    const mergedSrsWrite = mergeSrsMaps(local.srsWrite, remote.srsWrite);
 
     // 4. Activity: union of dates, max reviews & newWords per day
     const mergedActivity = {};
@@ -261,8 +268,10 @@
       if (!validWordIds.has(id)) return false;
       if (introducedSet.has(id)) return true;
       const rec = mergedSrs[id];
+      const recW = mergedSrsWrite[id];
       // Don't keep words as unstarted planned if they were already reviewed on an earlier day
       if (rec && rec.lastReviewed && rec.introducedOn !== date) return false;
+      if (recW && recW.lastReviewed && recW.introducedOn !== date) return false;
       return true;
     };
     let mergedDaily;
@@ -292,6 +301,11 @@
       // Also include any word whose merged SRS says it was introduced on this date
       if (date) {
         for (const [id, rec] of Object.entries(mergedSrs)) {
+          if (rec && rec.introducedOn === date && validWordIds.has(id)) {
+            introducedSet.add(id);
+          }
+        }
+        for (const [id, rec] of Object.entries(mergedSrsWrite)) {
           if (rec && rec.introducedOn === date && validWordIds.has(id)) {
             introducedSet.add(id);
           }
@@ -334,6 +348,7 @@
       version: Math.max(local.version || 1, remote.version || 1),
       words: mergedWords,
       srs: mergedSrs,
+      srsWrite: mergedSrsWrite,
       deletedIds: [...deletedSet],
       settings: mergedSettings,
       ui: mergedUi,

@@ -1,12 +1,13 @@
 // Offline-first Service Worker for שָׁלֹשׁ בַּיּוֹם
-const CACHE_NAME = 'shalosh-bayom-v7';
+const CACHE_NAME = 'shalosh-bayom-v8';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=3',
+  './styles.css?v=4',
   './vocab-data.js?v=6',
-  './sync.js?v=3',
-  './app.js?v=3',
+  './hebrew-match.js?v=4',
+  './sync.js?v=4',
+  './app.js?v=4',
   './manifest.json',
   './icon.svg',
   './icon-180.png',
