@@ -213,6 +213,15 @@
       seen.add(def.id);
     }
 
+    // Migrate legacy 'General & Song' category if present on synced older records
+    for (const w of mergedWords) {
+      if (w.category === 'General & Song') {
+        const def = defaultById.get(w.id);
+        w.category = def ? def.category : 'General';
+        if (def && w.source === 'Song / Context') w.source = def.source;
+      }
+    }
+
     const validWordIds = new Set(mergedWords.map(w => w.id));
 
     // 3. SRS (HE→EN reading & EN→HE writing): per-word latest lastReviewed wins

@@ -56,6 +56,7 @@
     if (catId === 'Parashah') return 'cat-parashah';
     if (catId === 'Sifsei Chaim') return 'cat-sifsei';
     if (catId === 'Work & Tech') return 'cat-work';
+    if (catId === 'Song') return 'cat-song';
     return 'cat-general';
   }
 
@@ -99,7 +100,7 @@
     const deletedSet = new Set(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []);
     let words = Array.isArray(parsed.words) && parsed.words.length ? [...parsed.words] : base.words;
 
-    // Auto-merge newly added default words and refresh notes on existing defaults
+    // Auto-merge newly added default words, refresh notes, and migrate legacy 'General & Song' category
     const byId = new Map(words.map(w => [w.id, w]));
     const newDefaults = [];
     for (const def of base.words) {
@@ -107,20 +108,31 @@
       if (!byId.has(def.id)) {
         newDefaults.push(def);
       } else {
-        // Keep user edits intact; only fill in a new note if the existing word has none
         const cur = byId.get(def.id);
         if (!cur.note && def.note) cur.note = def.note;
+        if (cur.category === 'General & Song') {
+          cur.category = def.category;
+          if (cur.source === 'Song / Context') cur.source = def.source;
+        }
+      }
+    }
+    for (const w of words) {
+      if (w.category === 'General & Song') {
+        w.category = 'General';
       }
     }
     if (newDefaults.length) {
       words = [...words, ...newDefaults];
     }
 
+    const ui = { ...base.ui, ...(parsed.ui || {}) };
+    if (ui.selectedCategory === 'General & Song') ui.selectedCategory = 'all';
+
     return {
       ...base,
       ...parsed,
       settings: { ...base.settings, ...(parsed.settings || {}) },
-      ui: { ...base.ui, ...(parsed.ui || {}) },
+      ui,
       daily: { ...base.daily, ...(parsed.daily || {}) },
       srs: parsed.srs || {},
       srsWrite: parsed.srsWrite || {},

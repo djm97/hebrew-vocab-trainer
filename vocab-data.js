@@ -1,14 +1,15 @@
 /**
  * Curated Hebrew Vocabulary Dataset
  * Imported and enriched from: לימוד עברית באמצעות פרשת השבוע לילדים
- * Categories: 'Parashah' | 'Sifsei Chaim' | 'Work & Tech' | 'General & Song'
+ * Categories: 'Parashah' | 'Sifsei Chaim' | 'Work & Tech' | 'General' | 'Song'
  */
 
 window.VOCAB_CATEGORIES = [
   { id: 'Parashah', label: 'Parashah', he: 'פרשת השבוע', color: '#264653' },
   { id: 'Sifsei Chaim', label: 'Sifsei Chaim', he: 'שפתי חיים', color: '#6D4C7D' },
   { id: 'Work & Tech', label: 'Work & Tech', he: 'עבודה והייטק', color: '#C86D3B' },
-  { id: 'General & Song', label: 'General & Song', he: 'יומיומי ושיר', color: '#2E7D5B' },
+  { id: 'General', label: 'General', he: 'יומיומי', color: '#2E7D5B' },
+  { id: 'Song', label: 'Song', he: 'שיר', color: '#B97914' },
 ];
 
 window.INITIAL_VOCAB = [
@@ -2567,14 +2568,14 @@ window.INITIAL_VOCAB = [
     note: 'Verb: לְהַכְרִיעַ (lehachria — to decide / tip the scale); noun: הַכְרָעָה (hachra\'a — decisive ruling).',
   },
 
-  // ===================== GENERAL & SONG (TAB 3) =====================
+  // ===================== GENERAL =====================
   {
     id: 'gen-sng-01',
     hebrew: 'מֻדְפָּס',
     transliteration: 'mudpas',
     english: 'printed / hard copy',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'General',
+    source: 'General',
     root: 'ד-פ-ס',
     pos: 'adj',
     exampleHe: 'אֲנִי מַעֲדִיף לִקְרֹא מִסְמָךְ מֻדְפָּס מֵאֲשֶׁר עַל הַמָּסָךְ.',
@@ -2586,8 +2587,8 @@ window.INITIAL_VOCAB = [
     hebrew: 'מוּצָל',
     transliteration: 'mutzal',
     english: 'shaded / in the shade',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'General',
+    source: 'General',
     root: 'צ-ל-ל',
     pos: 'adj',
     exampleHe: 'בַּקַּיִץ הַחַם כֵּיף לָשֶׁבֶת בְּמָקוֹם מוּצָל.',
@@ -2598,8 +2599,8 @@ window.INITIAL_VOCAB = [
     hebrew: 'עֵדֶר',
     transliteration: 'eder',
     english: 'herd / flock',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'General',
+    source: 'General',
     root: 'ע-ד-ר',
     pos: 'noun',
     exampleHe: 'אַל תֵּלֵךְ אַחֲרֵי הָעֵדֶר בְּלִי לַחְשֹׁב.',
@@ -2610,20 +2611,35 @@ window.INITIAL_VOCAB = [
     hebrew: 'מַעֲרָכָה',
     transliteration: 'ma\'aracha',
     english: 'system / act / campaign / battle',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'General',
+    source: 'General',
     root: 'ע-ר-ך',
     pos: 'noun',
     exampleHe: 'זוֹ הָיְתָה הַמַּעֲרָכָה הַמַּכְרִיעָה בַּסִּפּוּר.',
     exampleEn: 'That was the decisive act in the story.',
   },
   {
+    id: 'gen-05',
+    hebrew: 'זוֹחֵל (לִזְחֹל)',
+    transliteration: 'zochel (lizchol)',
+    english: 'crawling / slithering / creeping (to crawl)',
+    category: 'General',
+    source: 'General',
+    root: 'ז-ח-ל',
+    pos: 'verb',
+    exampleHe: 'הַנָּחָשׁ זוֹחֵל בְּשֶׁקֶט עַל הָאֲדָמָה.',
+    exampleEn: 'The snake crawls / slithers quietly on the ground.',
+    note: 'Fem: זוֹחֶלֶת (zochelet). Plural noun זוֹחֲלִים (zochalim) = reptiles. Also used for slow traffic (הַתְּנוּעָה זוֹחֶלֶת).',
+  },
+
+  // ===================== SONG =====================
+  {
     id: 'gen-sng-05',
     hebrew: 'אֲנִי כָּל כָּךְ מָתוּחַ',
     transliteration: 'ani kol kach matuach',
     english: 'I am so tense / nervous',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'Song',
+    source: 'Song',
     root: 'מ-ת-ח',
     pos: 'phrase',
     exampleHe: 'אֲנִי כָּל כָּךְ מָתוּחַ לִפְנֵי הַמַּצֶּגֶת הַזּוֹ.',
@@ -2634,8 +2650,8 @@ window.INITIAL_VOCAB = [
     hebrew: 'בִּגְמַר גָּבִיעַ',
     transliteration: 'bigmar gavia',
     english: 'in the cup final',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'Song',
+    source: 'Song',
     root: 'ג-מ-ר',
     pos: 'phrase',
     exampleHe: 'הַקְּבוּצָה הִגִּיעָה לַמִּשְׂחָק בִּגְמַר גָּבִיעַ.',
@@ -2646,8 +2662,8 @@ window.INITIAL_VOCAB = [
     hebrew: 'אֲוִירוֹן',
     transliteration: 'aviron',
     english: 'airplane / aircraft',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'Song',
+    source: 'Song',
     root: null,
     pos: 'noun',
     exampleHe: 'הָאֲוִירוֹן הִמְרִיא מִנְּמַל הַתְּעוּפָה בִּזְמַן.',
@@ -2659,8 +2675,8 @@ window.INITIAL_VOCAB = [
     hebrew: 'אֲנִי אָנִיף אוֹתָךְ / אוֹתְךָ',
     transliteration: 'ani anif otach / otcha',
     english: 'I will lift / hoist you up',
-    category: 'General & Song',
-    source: 'Song / Context',
+    category: 'Song',
+    source: 'Song',
     root: 'נ-ו-ף',
     pos: 'phrase',
     exampleHe: 'כְּשֶׁנְּנַצֵּחַ אֲנִי אָנִיף אוֹתְךָ אֶל הָאֲוִיר!',
