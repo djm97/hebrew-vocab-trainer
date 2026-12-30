@@ -2463,8 +2463,40 @@
   let aiCfg = hebrewAI ? hebrewAI.loadAiConfig() : { apiKey: '', model: 'gemini-helium' };
   const heardState = {
     decoding: false,
-    results: [], // [{ inboxId, heard, context, ambiguous, candidates: [{ ..., selected }] }]
+    inputKind: 'hebrew', // 'hebrew' | 'english'
+    results: [], // [{ inboxId, heard, context, source, kind, ambiguous, candidates: [{ ..., selected }] }]
   };
+
+  function setHeardInputKind(kind) {
+    heardState.inputKind = kind === 'english' ? 'english' : 'hebrew';
+    const isEn = heardState.inputKind === 'english';
+
+    document.querySelectorAll('.inbox-mode-tab').forEach(btn => {
+      const active = btn.dataset.inboxKind === heardState.inputKind;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    const lbl = document.getElementById('heardRawLabel');
+    const rawInp = document.getElementById('heardRawInput');
+    const ctxInp = document.getElementById('heardContextInput');
+    if (lbl) {
+      lbl.textContent = isEn
+        ? 'English word(s) or phrase(s) to learn in Hebrew *'
+        : 'Word(s) you heard or read *';
+    }
+    if (rawInp) {
+      rawInp.placeholder = isEn
+        ? 'e.g. humility, to be addicted — or paste one per line'
+        : 'e.g. sochel, מִסְמָךְ — or paste one per line';
+    }
+    if (ctxInp) {
+      ctxInp.placeholder = isEn
+        ? 'e.g. Mussar / Sefarim, everyday spoken, work meeting'
+        : 'e.g. snake, halachic ruling, mobile dev meeting';
+    }
+    renderHeardModal();
+  }
 
   function renderAiSettings() {
     const keyInp = document.getElementById('aiKeyInput');
@@ -2483,11 +2515,11 @@
     if (ready) {
       badge.classList.add('status-done');
       badge.textContent = 'Ready';
-      statusText.textContent = `Connected to ${aiCfg.model} — ready to decode heard words with preview & confirm.`;
+      statusText.textContent = `Connected to ${aiCfg.model} — ready to decode Hebrew & translate English words with preview & confirm.`;
     } else {
       badge.classList.add('status-new');
       badge.textContent = 'Not configured';
-      statusText.textContent = 'Decode rough phonetic Hebrew words you hear into full flashcards (with niqqud, root & examples) — always previewed before saving.';
+      statusText.textContent = 'Decode heard/read Hebrew or translate English words into full Hebrew flashcards (with niqqud, root & examples) — always previewed before saving.';
     }
     if (removeBtn) removeBtn.classList.toggle('hidden', !ready);
   }
@@ -2508,7 +2540,7 @@
     const backdrop = document.getElementById('heardModalBackdrop');
     if (!backdrop) return;
     backdrop.classList.remove('hidden');
-    renderHeardModal();
+    setHeardInputKind(heardState.inputKind);
     setTimeout(() => {
       const inp = document.getElementById('heardRawInput');
       if (inp) inp.focus();
@@ -2527,16 +2559,19 @@
     const catSel = document.getElementById('heardCategorySelect');
     const rawText = (rawInp?.value || '').trim();
     if (!rawText) {
-      showToast('Type at least one word you heard or read.');
+      showToast(heardState.inputKind === 'english'
+        ? 'Type at least one English word or phrase.'
+        : 'Type at least one word you heard or read.');
       if (rawInp) rawInp.focus();
       return [];
     }
 
     const chosenCat = catSel && catSel.value && catSel.value !== '__new__' ? catSel.value : 'auto';
     const chosenSource = (srcInp?.value || '').trim();
+    const chosenKind = heardState.inputKind === 'english' ? 'english' : 'hebrew';
     const parsed = hebrewAI
-      ? hebrewAI.parseHeardInput(rawText, ctxInp?.value || '', chosenCat, chosenSource)
-      : [{ raw: rawText, context: (ctxInp?.value || '').trim(), category: chosenCat, source: chosenSource }];
+      ? hebrewAI.parseHeardInput(rawText, ctxInp?.value || '', chosenCat, chosenSource, chosenKind)
+      : [{ raw: rawText, context: (ctxInp?.value || '').trim(), category: chosenCat, source: chosenSource, kind: chosenKind }];
 
     if (!parsed.length) return [];
     if (!Array.isArray(state.heardInbox)) state.heardInbox = [];
@@ -2550,6 +2585,7 @@
         context: p.context || '',
         category: p.category || 'auto',
         source: p.source || '',
+        kind: p.kind === 'english' ? 'english' : 'hebrew',
         createdAt: now + idx,
       };
       state.heardInbox.unshift(item);
@@ -2695,14 +2731,17 @@
     const decodeInputBtn = document.getElementById('heardDecodeInputBtn');
 
     if (decodeInputBtn) {
+      const isEn = heardState.inputKind === 'english';
       decodeInputBtn.disabled = heardState.decoding;
-      decodeInputBtn.textContent = heardState.decoding ? 'Decoding…' : (aiReady ? '✨ Decode Now' : '✨ Decode (Setup AI)');
+      decodeInputBtn.textContent = heardState.decoding
+        ? (isEn ? 'Translating…' : 'Decoding…')
+        : (aiReady ? (isEn ? '✨ Translate to Hebrew' : '✨ Decode Now') : (isEn ? '✨ Translate (Setup AI)' : '✨ Decode (Setup AI)'));
     }
 
     if (previewSection && previewList) {
       if (heardState.decoding) {
         previewSection.classList.remove('hidden');
-        previewList.innerHTML = `<div class="heard-loading">Decoding with ${escapeHtml(aiCfg.model || 'Gemini')}…</div>`;
+        previewList.innerHTML = `<div class="heard-loading">${heardState.inputKind === 'english' ? 'Translating' : 'Decoding'} with ${escapeHtml(aiCfg.model || 'Gemini')}…</div>`;
         if (addSelectedBtn) addSelectedBtn.classList.add('hidden');
       } else if (heardState.results.length) {
         previewSection.classList.remove('hidden');
@@ -2713,7 +2752,7 @@
           <div class="heard-group">
             <div class="heard-group-head">
               <div>
-                Captured: <span class="heard-group-heard">${escapeHtml(group.heard)}</span>
+                ${group.kind === 'english' ? 'English → Hebrew:' : 'Captured:'} <span class="heard-group-heard">${escapeHtml(group.heard)}</span>
                 ${group.source ? `<span> · ${escapeHtml(group.source)}</span>` : ''}
                 ${group.context ? `<span> · ${escapeHtml(group.context)}</span>` : ''}
               </div>
@@ -2806,20 +2845,21 @@
 
     if (inboxList) {
       if (!inbox.length) {
-        inboxList.innerHTML = `<div class="heard-empty">Your Word Inbox is empty. Jot down any word you hear or read in a book above — it works offline and syncs across your devices.</div>`;
+        inboxList.innerHTML = `<div class="heard-empty">Your Word Inbox is empty. Capture Hebrew you hear/read or English words you want in Hebrew — works offline and syncs across your devices.</div>`;
       } else {
         inboxList.innerHTML = inbox.map(it => `
           <div class="heard-inbox-item" data-id="${escapeHtml(it.id)}">
             <div class="heard-item-main">
               <div class="heard-item-word">${escapeHtml(it.raw)}</div>
               <div class="heard-item-meta">
+                ${it.kind === 'english' ? `<span class="inbox-kind-badge">EN → HE</span>` : ''}
                 ${it.category && it.category !== 'auto' ? `<span class="cat-pill ${catPillClass(it.category)}">${escapeHtml(categoryMeta(it.category).label)}</span>` : ''}
                 ${it.source ? `<span class="info-chip">${escapeHtml(it.source)}</span>` : ''}
                 ${it.context ? `<span>${escapeHtml(it.context)}</span>` : ''}
               </div>
             </div>
             <div class="heard-item-actions">
-              <button type="button" class="mini-action" data-act="decode-one" title="Decode with AI" ${heardState.decoding ? 'disabled' : ''}>✨</button>
+              <button type="button" class="mini-action" data-act="decode-one" title="${it.kind === 'english' ? 'Translate to Hebrew with AI' : 'Decode with AI'}" ${heardState.decoding ? 'disabled' : ''}>✨</button>
               <button type="button" class="mini-action" data-act="manual-one" title="Fill in manually">Edit</button>
               <button type="button" class="mini-action danger" data-act="delete-one" title="Remove">×</button>
             </div>
@@ -2833,11 +2873,13 @@
 
           row.querySelector('[data-act="decode-one"]').addEventListener('click', () => runHeardAiDecode([item]));
           row.querySelector('[data-act="manual-one"]').addEventListener('click', () => {
-            const isHebrew = /[\u0590-\u05FF]/.test(item.raw);
+            const isEnglish = item.kind === 'english';
+            const isHebrew = !isEnglish && /[\u0590-\u05FF]/.test(item.raw);
             openWordModal(null, {
               inboxId: item.id,
               hebrew: isHebrew ? item.raw : '',
-              transliteration: isHebrew ? '' : item.raw,
+              transliteration: (!isEnglish && !isHebrew) ? item.raw : '',
+              english: isEnglish ? item.raw : '',
               source: item.source || '',
               note: item.context ? `Context: ${item.context}` : '',
               category: item.category && item.category !== 'auto' ? item.category : 'General',
@@ -3053,7 +3095,14 @@
       fallbackValue: 'auto',
     });
 
-    // Modal (Heard Words Inbox & AI Decode)
+    // Modal (Word Inbox & AI Decode / Translate)
+    document.querySelectorAll('.inbox-mode-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        setHeardInputKind(tab.dataset.inboxKind || 'hebrew');
+        const inp = document.getElementById('heardRawInput');
+        if (inp) inp.focus();
+      });
+    });
     const closeHeardBtn = document.getElementById('closeHeardModalBtn');
     if (closeHeardBtn) closeHeardBtn.addEventListener('click', closeHeardModal);
     const heardBackdrop = document.getElementById('heardModalBackdrop');

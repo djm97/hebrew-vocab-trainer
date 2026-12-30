@@ -49,7 +49,7 @@
    *   "sochel (snake)"
    *   "mitlamtim\nlehaftiach\nmagbir"
    */
-  function parseHeardInput(rawText, sharedContext = '', defaultCategory = 'auto', defaultSource = '') {
+  function parseHeardInput(rawText, sharedContext = '', defaultCategory = 'auto', defaultSource = '', defaultKind = 'hebrew') {
     const lines = String(rawText || '')
       .split(/[\n,;]+/)
       .map(s => s.trim())
@@ -58,6 +58,7 @@
     const out = [];
     const ctxFallback = String(sharedContext || '').trim();
     const srcFallback = String(defaultSource || '').trim();
+    const kind = defaultKind === 'english' ? 'english' : 'hebrew';
 
     for (const line of lines) {
       let wordPart = line;
@@ -83,6 +84,7 @@
           context: itemCtx,
           category: defaultCategory || 'auto',
           source: srcFallback,
+          kind,
         });
       }
     }
@@ -98,6 +100,7 @@
         const parts = [it.raw];
         if (it.context) parts.push(`(${it.context})`);
         const tags = [];
+        if (it.kind === 'english') tags.push('EN → HE');
         if (it.category && it.category !== 'auto') tags.push(it.category);
         if (it.source) tags.push(it.source);
         if (tags.length) parts.push(`[${tags.join(' · ')}]`);
@@ -144,6 +147,7 @@
 
     const serialized = items.map((it, idx) => ({
       index: idx,
+      inputType: it.kind === 'english' ? 'english_to_hebrew' : 'hebrew_heard_or_read',
       word: it.raw,
       context: it.context || '',
       preferredCategory: it.category && it.category !== 'auto' ? it.category : '',
@@ -152,20 +156,24 @@
 
     return [
       'You are an expert Israeli Hebrew & Torah/Rabbinic Hebrew linguist helping a developer living in Israel learn spoken Hebrew, work/tech meeting Hebrew, Parashah, Sefarim (Mussar & Halacha books), and everyday Hebrew.',
-      'The user jotted down words they heard (often in rough phonetic transliteration) OR read in a Hebrew book/sefer (often unpointed Hebrew) with optional source/book name and brief context.',
+      'Each item has an "inputType":',
+      '- "hebrew_heard_or_read": A Hebrew word the user heard (often rough phonetic transliteration) OR read in a book/sefer (often unpointed Hebrew). (Note: if the text is clearly an English word/phrase they want translated, handle it as English → Hebrew too.)',
+      '- "english_to_hebrew": An English word or phrase (e.g. "humility", "to be addicted") that the user wants to learn how to say in natural Hebrew.',
       '',
-      'Task: Decode each item into accurate Hebrew vocabulary flashcard candidate(s).',
+      'Task: Turn each item into accurate Hebrew vocabulary flashcard candidate(s).',
       'Rules:',
-      '1. Always include accurate, natural Hebrew with full niqqud in "hebrew". If the form is conjugated (e.g. "mitlamtim" or "zochel"), write "מִתְלַבְּטִים (לְהִתְלַבֵּט)" or "זוֹחֵל (לִזְחֹל)" so both the encountered form and infinitive are clear.',
-      '2. Respect the register! If preferredCategory is "Sefarim" or sourceBook mentions a sefer / Halacha / Mussar / Gemara book, prioritize the Rabbinic/Halachic/Torah meaning (not modern slang). If Work & Tech, prioritize Israeli tech/office usage.',
-      '3. If a word is unambiguous (or context/book clearly resolves it), return 1 candidate ("ambiguous": false). If phonetically ambiguous without enough context, return the top 2-3 likely candidates ("ambiguous": true) so the user can pick.',
+      '1. Always include accurate, natural Hebrew with full niqqud in "hebrew".',
+      '   - For "hebrew_heard_or_read": if the form is conjugated (e.g. "mitlamtim" or "zochel"), write "מִתְלַבְּטִים (לְהִתְלַבֵּט)" or "זוֹחֵל (לִזְחֹל)" so both the encountered form and infinitive are clear.',
+      '   - For "english_to_hebrew": provide the most natural, idiomatic Hebrew equivalent with full niqqud (for English verbs like "to be addicted", give the natural Hebrew infinitive or key form, e.g. "לְהִתְמַכֵּר" and/or adjective "מָכוּר (לְ־)"; include essential prepositions in "note" or parentheses).',
+      '2. Respect the register! If preferredCategory is "Sefarim" or sourceBook mentions a sefer / Halacha / Mussar / Gemara book, prioritize the Rabbinic/Halachic/Torah meaning or term (e.g. עֲנָוָה for humility). If Work & Tech, prioritize Israeli tech/office usage.',
+      '3. Candidates: if one Hebrew word is clearly the single best match, return 1 candidate ("ambiguous": false). If phonetically ambiguous OR if an English word has 2 distinct, high-value Hebrew equivalents (e.g. verb vs. adjective like לְהִתְמַכֵּר and מָכוּר, or everyday vs. literary/Torah register), return the top 2-3 candidates ("ambiguous": true) and explain the nuance in "why" so the user can pick one or both.',
       `4. For "category", use ONLY one of: ${catList.map(c => `"${c}"`).join(', ')}. Respect preferredCategory when provided.`,
       '5. For "source", preserve sourceBook verbatim when provided (e.g. "Halacha Sefer", "Sifsei Chaim").',
       '6. For "pos", use ONLY one of: "noun", "verb", "adj", "adv", "phrase", "idiom".',
       '7. Provide the Hebrew 3-4 letter shoresh in "root" formatted with hyphens like "ז-ח-ל" (or null if loanword/no shoresh).',
       '8. Provide a short, natural Hebrew example sentence with full niqqud in "exampleHe" and its English translation in "exampleEn".',
-      '9. In "note", mention Ktiv male spelling if unpointed spelling adds ו/י (format: "Ktiv male: ..."), plus useful nuance or confusable sound-alikes.',
-      '10. In "why", write a crisp 5-12 word explanation of why this matches what they heard or read.',
+      '9. In "note", mention Ktiv male spelling if unpointed spelling adds ו/י (format: "Ktiv male: ..."), required prepositions (e.g. takes לְ־), and useful nuance or confusable sound-alikes.',
+      '10. In "why", write a crisp 5-12 word explanation of why this matches the input (or how this register/form differs from the other candidate).',
       '',
       'Return ONLY valid JSON matching this exact structure:',
       '{',
@@ -193,7 +201,7 @@
       '  ]',
       '}',
       '',
-      'Items to decode:',
+      'Items to process:',
       JSON.stringify(serialized, null, 2),
     ].join('\n');
   }
@@ -333,6 +341,7 @@
         heard: srcItem.raw || entry.heard || '',
         context: srcItem.context || '',
         source: srcItem.source || '',
+        kind: srcItem.kind === 'english' ? 'english' : 'hebrew',
         ambiguous: !!entry.ambiguous || candidates.length > 1,
         candidates,
       };
