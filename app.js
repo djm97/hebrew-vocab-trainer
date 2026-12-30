@@ -2056,9 +2056,130 @@
     populateSourceSuggestions();
   }
 
+  function normalizeShoreshKey(raw) {
+    return stripNiqqud(String(raw || ''))
+      .replace(/ך/g, 'כ')
+      .replace(/ם/g, 'מ')
+      .replace(/ן/g, 'נ')
+      .replace(/ף/g, 'פ')
+      .replace(/ץ/g, 'צ')
+      .replace(/[^\u05D0-\u05EAa-zA-Z0-9]/g, '')
+      .toLowerCase();
+  }
+
+  function extractShoreshParts(rawRoot) {
+    if (!rawRoot || !String(rawRoot).trim()) return [];
+    const seen = new Set();
+    const parts = [];
+    for (const seg of String(rawRoot).split(/[\/,]/)) {
+      const display = seg.trim();
+      const key = normalizeShoreshKey(display);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      parts.push({ display, key });
+    }
+    return parts;
+  }
+
+  function buildShoreshGroups(list) {
+    const keyCounts = new Map();
+    const keyDisplay = new Map();
+
+    for (const w of list) {
+      const parts = extractShoreshParts(w.root);
+      for (const p of parts) {
+        keyCounts.set(p.key, (keyCounts.get(p.key) || 0) + 1);
+        const cur = keyDisplay.get(p.key);
+        if (!cur || (p.display.includes('-') && !cur.includes('-'))) {
+          keyDisplay.set(p.key, p.display);
+        }
+      }
+    }
+
+    const groupMap = new Map();
+    const noRoot = [];
+
+    for (const w of list) {
+      const parts = extractShoreshParts(w.root);
+      if (!parts.length) {
+        noRoot.push(w);
+        continue;
+      }
+      // For compound roots (e.g. נ-ה-ל / י-צ-ר), place with its largest shared family
+      let best = parts[0];
+      let bestCount = keyCounts.get(best.key) || 0;
+      for (let i = 1; i < parts.length; i++) {
+        const c = keyCounts.get(parts[i].key) || 0;
+        if (c > bestCount) {
+          best = parts[i];
+          bestCount = c;
+        }
+      }
+      if (!groupMap.has(best.key)) {
+        groupMap.set(best.key, {
+          key: best.key,
+          display: keyDisplay.get(best.key) || best.display,
+          words: [],
+        });
+      }
+      groupMap.get(best.key).words.push(w);
+    }
+
+    const groups = [...groupMap.values()];
+    for (const g of groups) {
+      g.words.sort((a, b) => stripNiqqud(a.hebrew).localeCompare(stripNiqqud(b.hebrew), 'he'));
+    }
+    noRoot.sort((a, b) => stripNiqqud(a.hebrew).localeCompare(stripNiqqud(b.hebrew), 'he'));
+    return { groups, noRoot };
+  }
+
+  function renderLibraryRow(w) {
+    const rSt = dirStatus(w.id, 'read');
+    const wSt = dirStatus(w.id, 'write');
+    const pinned = state.daily.plannedIds.includes(w.id) && !state.daily.introducedIds.includes(w.id);
+    const rInt = formatWordInterval(w.id, 'read');
+    const wInt = formatWordInterval(w.id, 'write');
+    const rootParts = extractShoreshParts(w.root);
+    const rootHtml = rootParts.length
+      ? `<span>שֹׁרֶשׁ: ${rootParts.map(p => `<button type="button" class="root-link" data-root="${escapeHtml(p.display)}" dir="rtl" title="Filter words by shoresh ${escapeHtml(p.display)}">${escapeHtml(p.display)}</button>`).join(' / ')}</span>`
+      : '';
+    return `
+      <div class="lib-row" data-id="${escapeHtml(w.id)}">
+        <div class="lib-he-wrap">
+          <span class="lib-he" dir="rtl">${escapeHtml(displayHe(w.hebrew))}</span>
+          ${w.transliteration ? `<span class="lib-translit">${escapeHtml(w.transliteration)}</span>` : ''}
+        </div>
+        <div class="lib-meaning-col">
+          <div class="lib-meaning">${escapeHtml(w.english)}</div>
+          <div class="lib-submeta">
+            ${rootHtml}
+            ${w.pos ? `<span>${escapeHtml(w.pos)}</span>` : ''}
+            ${w.note ? `<span title="${escapeHtml(w.note)}">• note</span>` : ''}
+          </div>
+        </div>
+        <div>
+          <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
+        </div>
+        <div class="lib-status-col">
+          <div class="dual-dots">
+            <span class="dir-pill st-${rSt}" title="Hebrew → English: ${rSt}${rInt ? ` (${rInt})` : ''}">Read${rSt === 'mastered' ? ' ✓' : rSt === 'due' ? ' !' : ''}</span>
+            <span class="dir-pill st-${wSt}" title="Write Hebrew: ${wSt}${wInt ? ` (${wInt})` : ''}">Write${wSt === 'mastered' ? ' ✓' : wSt === 'due' ? ' !' : ''}</span>
+          </div>
+        </div>
+        <div class="lib-actions">
+          <button type="button" class="mini-action" data-act="write" title="Practice writing in Hebrew">✎</button>
+          <button type="button" class="mini-action" data-act="pin" title="${pinned ? 'In today’s queue' : 'Pin to today’s queue'}">${pinned ? '★' : '☆'}</button>
+          <button type="button" class="mini-action" data-act="edit" title="Edit word">Edit</button>
+          <button type="button" class="mini-action danger" data-act="delete" title="Delete word">×</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderLibraryView() {
     const searchRaw = (document.getElementById('librarySearch').value || '').trim().toLowerCase();
     const searchPlain = stripNiqqud(searchRaw);
+    const searchRootKey = normalizeShoreshKey(searchRaw);
     const cat = document.getElementById('libraryCategorySelect').value;
     const statusFilter = document.getElementById('libraryStatusSelect').value;
     const sortBy = document.getElementById('librarySortSelect').value;
@@ -2079,16 +2200,21 @@
         const tr = (w.transliteration || '').toLowerCase();
         const src = (w.source || '').toLowerCase();
         const root = stripNiqqud(w.root || '').toLowerCase();
+        const rootParts = extractShoreshParts(w.root);
+        const rootMatches = root.includes(searchPlain) ||
+          (searchRootKey.length >= 2 && rootParts.some(p => p.key.includes(searchRootKey)));
         const note = (w.note || '').toLowerCase();
         return hePlain.includes(searchPlain) ||
           heRaw.includes(searchRaw) ||
           en.includes(searchRaw) ||
           tr.includes(searchRaw) ||
           src.includes(searchRaw) ||
-          root.includes(searchPlain) ||
+          rootMatches ||
           note.includes(searchRaw);
       });
     }
+
+    const isShoreshSort = sortBy === 'shoresh-families' || sortBy === 'shoresh';
 
     if (sortBy === 'hebrew') {
       list.sort((a, b) => stripNiqqud(a.hebrew).localeCompare(stripNiqqud(b.hebrew), 'he'));
@@ -2101,53 +2227,88 @@
       list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     }
 
-    document.getElementById('libraryCountSub').textContent =
-      `Showing ${list.length} of ${state.words.length} words — click any word to study, or ✎ to practice writing it.`;
-
     const container = document.getElementById('libraryList');
     if (!list.length) {
+      document.getElementById('libraryCountSub').textContent =
+        `Showing 0 of ${state.words.length} words — click any word to study, or ✎ to practice writing it.`;
       container.innerHTML = `<div class="empty-daily-card">No words match your filters. Try clearing your search or click <strong>+ Add Word</strong>.</div>`;
       return;
     }
 
-    container.innerHTML = list.map(w => {
-      const rSt = dirStatus(w.id, 'read');
-      const wSt = dirStatus(w.id, 'write');
-      const pinned = state.daily.plannedIds.includes(w.id) && !state.daily.introducedIds.includes(w.id);
-      const rInt = formatWordInterval(w.id, 'read');
-      const wInt = formatWordInterval(w.id, 'write');
-      return `
-        <div class="lib-row" data-id="${escapeHtml(w.id)}">
-          <div class="lib-he-wrap">
-            <span class="lib-he" dir="rtl">${escapeHtml(displayHe(w.hebrew))}</span>
-            ${w.transliteration ? `<span class="lib-translit">${escapeHtml(w.transliteration)}</span>` : ''}
-          </div>
-          <div class="lib-meaning-col">
-            <div class="lib-meaning">${escapeHtml(w.english)}</div>
-            <div class="lib-submeta">
-              ${w.root ? `<span>שֹׁרֶשׁ: <span dir="rtl">${escapeHtml(w.root)}</span></span>` : ''}
-              ${w.pos ? `<span>${escapeHtml(w.pos)}</span>` : ''}
-              ${w.note ? `<span title="${escapeHtml(w.note)}">• note</span>` : ''}
+    if (isShoreshSort) {
+      const { groups, noRoot } = buildShoreshGroups(list);
+      const sharedFamilies = groups.filter(g => g.words.length >= 2);
+
+      document.getElementById('libraryCountSub').textContent =
+        `Showing ${list.length} of ${state.words.length} words (${sharedFamilies.length} shared shoresh ${sharedFamilies.length === 1 ? 'family' : 'families'}) — click any shoresh to filter, or click a word to study.`;
+
+      const renderFamilyGroup = g => `
+        <div class="lib-shoresh-group">
+          <div class="lib-shoresh-header">
+            <div class="lib-shoresh-title">
+              <span class="lib-shoresh-label">שֹׁרֶשׁ</span>
+              <button type="button" class="lib-shoresh-root" data-root="${escapeHtml(g.display)}" dir="rtl" title="Filter to words with shoresh ${escapeHtml(g.display)}">${escapeHtml(g.display)}</button>
             </div>
+            <span class="lib-shoresh-count">${g.words.length} related words</span>
           </div>
-          <div>
-            <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
-          </div>
-          <div class="lib-status-col">
-            <div class="dual-dots">
-              <span class="dir-pill st-${rSt}" title="Hebrew → English: ${rSt}${rInt ? ` (${rInt})` : ''}">Read${rSt === 'mastered' ? ' ✓' : rSt === 'due' ? ' !' : ''}</span>
-              <span class="dir-pill st-${wSt}" title="Write Hebrew: ${wSt}${wInt ? ` (${wInt})` : ''}">Write${wSt === 'mastered' ? ' ✓' : wSt === 'due' ? ' !' : ''}</span>
-            </div>
-          </div>
-          <div class="lib-actions">
-            <button type="button" class="mini-action" data-act="write" title="Practice writing in Hebrew">✎</button>
-            <button type="button" class="mini-action" data-act="pin" title="${pinned ? 'In today’s queue' : 'Pin to today’s queue'}">${pinned ? '★' : '☆'}</button>
-            <button type="button" class="mini-action" data-act="edit" title="Edit word">Edit</button>
-            <button type="button" class="mini-action danger" data-act="delete" title="Delete word">×</button>
-          </div>
+          ${g.words.map(renderLibraryRow).join('')}
         </div>
       `;
-    }).join('');
+
+      const htmlParts = [];
+      if (sortBy === 'shoresh-families') {
+        const families = [...sharedFamilies].sort((a, b) =>
+          (b.words.length - a.words.length) || a.key.localeCompare(b.key, 'he')
+        );
+        const singles = groups
+          .filter(g => g.words.length === 1)
+          .sort((a, b) => a.key.localeCompare(b.key, 'he'));
+
+        families.forEach(g => htmlParts.push(renderFamilyGroup(g)));
+
+        if (singles.length) {
+          if (families.length) {
+            htmlParts.push(`<div class="lib-section-divider">Single-word roots (${singles.length})</div>`);
+          }
+          singles.forEach(g => htmlParts.push(renderLibraryRow(g.words[0])));
+        }
+      } else {
+        const sortedGroups = [...groups].sort((a, b) => a.key.localeCompare(b.key, 'he'));
+        sortedGroups.forEach(g => {
+          if (g.words.length >= 2) {
+            htmlParts.push(renderFamilyGroup(g));
+          } else {
+            htmlParts.push(renderLibraryRow(g.words[0]));
+          }
+        });
+      }
+
+      if (noRoot.length) {
+        htmlParts.push(`<div class="lib-section-divider">No root listed (${noRoot.length})</div>`);
+        noRoot.forEach(w => htmlParts.push(renderLibraryRow(w)));
+      }
+
+      container.innerHTML = htmlParts.join('');
+    } else {
+      document.getElementById('libraryCountSub').textContent =
+        `Showing ${list.length} of ${state.words.length} words — click any word to study, or ✎ to practice writing it.`;
+      container.innerHTML = list.map(renderLibraryRow).join('');
+    }
+
+    container.querySelectorAll('[data-root]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const targetRoot = btn.dataset.root || '';
+        const searchEl = document.getElementById('librarySearch');
+        if (!searchEl) return;
+        if (searchEl.value.trim() === targetRoot) {
+          searchEl.value = '';
+        } else {
+          searchEl.value = targetRoot;
+        }
+        renderLibraryView();
+      });
+    });
 
     container.querySelectorAll('.lib-row').forEach(row => {
       const id = row.dataset.id;

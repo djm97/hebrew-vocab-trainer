@@ -1676,6 +1676,110 @@ kbd {
 .mini-action:hover { background: var(--bg-subtle); color: var(--text); }
 .mini-action.danger:hover { background: var(--crimson-soft); color: var(--crimson); }
 
+.lib-shoresh-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.lib-shoresh-group:first-child {
+  margin-top: 0;
+}
+
+.lib-shoresh-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+}
+
+.lib-shoresh-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.lib-shoresh-label {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.lib-shoresh-root {
+  font-family: var(--font-he-ui);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  unicode-bidi: isolate;
+}
+
+.lib-shoresh-root:hover {
+  background: var(--surface);
+  text-decoration: underline;
+}
+
+.lib-shoresh-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.lib-section-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 2px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-soft);
+}
+
+.lib-section-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.root-link {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-he-ui);
+  font-weight: 600;
+  padding: 0 3px;
+  border-radius: 4px;
+  cursor: pointer;
+  unicode-bidi: isolate;
+}
+
+.root-link:hover {
+  background: var(--bg-subtle);
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 /* ---------- SETTINGS VIEW ---------- */
 .settings-shell { max-width: 720px; }
 
