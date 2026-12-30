@@ -69,6 +69,8 @@
       srs: state.srs || {},
       srsWrite: state.srsWrite || {},
       deletedIds: state.deletedIds || [],
+      heardInbox: state.heardInbox || [],
+      deletedHeardIds: state.deletedHeardIds || [],
       settings: state.settings || {},
       ui: state.ui || {},
       daily: state.daily || {},
@@ -353,12 +355,29 @@
       ...(useRemoteSettings ? remote.ui : local.ui),
     };
 
+    // 7. Heard Words Inbox: union by ID, respecting deletedHeardIds tombstones
+    const deletedHeardSet = new Set([
+      ...(Array.isArray(local.deletedHeardIds) ? local.deletedHeardIds : []),
+      ...(Array.isArray(remote.deletedHeardIds) ? remote.deletedHeardIds : []),
+    ]);
+    const heardById = new Map();
+    for (const item of [...(Array.isArray(remote.heardInbox) ? remote.heardInbox : []), ...(Array.isArray(local.heardInbox) ? local.heardInbox : [])]) {
+      if (!item || !item.id || deletedHeardSet.has(item.id)) continue;
+      const existing = heardById.get(item.id);
+      if (!existing || (item.createdAt || 0) >= (existing.createdAt || 0)) {
+        heardById.set(item.id, { ...item });
+      }
+    }
+    const mergedHeardInbox = [...heardById.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
     return {
       version: Math.max(local.version || 1, remote.version || 1),
       words: mergedWords,
       srs: mergedSrs,
       srsWrite: mergedSrsWrite,
       deletedIds: [...deletedSet],
+      heardInbox: mergedHeardInbox,
+      deletedHeardIds: [...deletedHeardSet],
       settings: mergedSettings,
       ui: mergedUi,
       daily: mergedDaily,

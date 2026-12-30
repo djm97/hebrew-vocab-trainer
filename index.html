@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700&family=Heebo:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=6" />
 </head>
 <body>
   <div class="app-shell">
@@ -87,6 +87,9 @@
               </button>
               <button class="btn btn-secondary btn-lg" id="startQuizBtn" type="button">
                 Quiz Mode
+              </button>
+              <button class="btn btn-ghost btn-lg" id="openHeardTodayBtn" type="button">
+                + Heard Word
               </button>
               <button class="btn btn-ghost btn-lg hidden" id="learnMoreBtn" type="button">
                 + Learn 3 More
@@ -205,7 +208,10 @@
             <h1 class="page-title">Vocabulary Library</h1>
             <p class="page-sub" id="libraryCountSub">All words imported from your Google Doc plus your custom additions.</p>
           </div>
-          <button class="btn btn-primary" id="addWordBtn" type="button">+ Add Word</button>
+          <div class="library-header-actions">
+            <button class="btn btn-secondary" id="openHeardLibBtn" type="button">Heard Inbox</button>
+            <button class="btn btn-primary" id="addWordBtn" type="button">+ Add Word</button>
+          </div>
         </div>
 
         <div class="library-toolbar">
@@ -423,6 +429,59 @@
             </details>
           </div>
 
+          <div class="settings-card" id="aiDecoderCard">
+            <div class="sync-card-head">
+              <div>
+                <h2 class="settings-card-title" style="margin-bottom: 4px;">AI Heard-Word Decoder (Optional)</h2>
+                <p class="setting-desc" id="aiStatusText">
+                  Decode rough phonetic Hebrew words you hear into full flashcards (with niqqud, root &amp; examples) — always previewed before saving.
+                </p>
+              </div>
+              <span class="status-badge status-new" id="aiStatusBadge">Not configured</span>
+            </div>
+
+            <div class="sync-form">
+              <div class="form-field">
+                <label for="aiKeyInput">Gemini API Key (Google AI Studio)</label>
+                <div class="token-input-wrap">
+                  <input
+                    type="password"
+                    id="aiKeyInput"
+                    class="text-input"
+                    placeholder="AIza…"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" class="btn btn-sm btn-ghost token-toggle-btn" id="aiKeyToggleBtn">Show</button>
+                </div>
+                <span class="field-hint">Stored only in this browser’s local storage — never synced or committed to Git.</span>
+              </div>
+
+              <div class="form-field">
+                <label for="aiModelSelect">Model</label>
+                <select id="aiModelSelect" class="select-input">
+                  <option value="gemini-helium">Gemini Helium (Recommended — Free tier)</option>
+                  <option value="gemini-3.8-flash">Gemini 3.8 Flash (Free tier)</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Fastest — Free tier)</option>
+                </select>
+              </div>
+
+              <div class="settings-btn-row" style="margin-top: 4px;">
+                <button class="btn btn-primary" id="aiSaveTestBtn" type="button">Save &amp; Test Key</button>
+                <button class="btn btn-ghost hidden" id="aiRemoveKeyBtn" type="button">Remove Key</button>
+              </div>
+            </div>
+
+            <details class="sync-help">
+              <summary>How to get a free Gemini API key (takes ~30 sec)</summary>
+              <ol>
+                <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio API Keys</a> while signed into Google.</li>
+                <li>Click <strong>Create API key</strong> (no credit card required for the free tier).</li>
+                <li>Copy the key and paste it above, then tap <strong>Save &amp; Test Key</strong>.</li>
+              </ol>
+            </details>
+          </div>
+
           <div class="settings-card">
             <h2 class="settings-card-title">Local Backup &amp; Export</h2>
             <p class="setting-desc" style="margin-bottom: 14px;">
@@ -525,12 +584,88 @@
     </div>
   </div>
 
+  <!-- Heard Words Inbox & AI Decode Modal -->
+  <div class="modal-backdrop hidden" id="heardModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="heardModalTitle">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="heardModalTitle">Heard Words Inbox</h2>
+          <p class="setting-desc" style="margin: 2px 0 0;">Jot down words you hear (even offline), then decode with AI or copy your list.</p>
+        </div>
+        <button class="icon-btn" id="closeHeardModalBtn" type="button" aria-label="Close">×</button>
+      </div>
+
+      <form id="heardCaptureForm" class="modal-form">
+        <div class="form-field">
+          <label for="heardRawInput">Word(s) you heard *</label>
+          <textarea
+            id="heardRawInput"
+            class="text-input heard-textarea"
+            rows="2"
+            placeholder="e.g. sochel — or paste one per line (mitlamtim, lehaftiach…)"
+            autocomplete="off"
+          ></textarea>
+        </div>
+
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label for="heardContextInput">Context (optional — helps accuracy)</label>
+            <input
+              type="text"
+              id="heardContextInput"
+              class="text-input"
+              placeholder="e.g. snake, mobile dev meeting, Parashah"
+              autocomplete="off"
+            />
+          </div>
+          <div class="form-field">
+            <label for="heardCategorySelect">Collection</label>
+            <select id="heardCategorySelect" class="select-input">
+              <option value="auto">Auto-detect</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-btn-row">
+          <button class="btn btn-secondary" id="heardSaveInboxBtn" type="submit">Save to Inbox</button>
+          <button class="btn btn-primary" id="heardDecodeInputBtn" type="button">✨ Decode Now</button>
+        </div>
+      </form>
+
+      <!-- AI Preview & Pick Results -->
+      <div id="heardPreviewSection" class="heard-section hidden">
+        <div class="heard-section-head">
+          <h3 class="heard-section-title">Review Decoded Flashcards</h3>
+          <button type="button" class="btn btn-sm btn-ghost" id="heardDismissPreviewBtn">Dismiss</button>
+        </div>
+        <div id="heardPreviewList" class="heard-preview-list"></div>
+        <div class="modal-footer" style="margin-top: 14px;">
+          <button type="button" class="btn btn-primary" id="heardAddSelectedBtn">Add Selected to Library</button>
+        </div>
+      </div>
+
+      <!-- Saved Inbox List -->
+      <div id="heardInboxSection" class="heard-section">
+        <div class="heard-section-head">
+          <h3 class="heard-section-title" id="heardInboxTitle">Saved Inbox (0)</h3>
+          <div class="heard-toolbar-actions">
+            <button type="button" class="btn btn-sm btn-primary hidden" id="heardDecodeAllBtn">✨ Decode All</button>
+            <button type="button" class="btn btn-sm btn-secondary hidden" id="heardCopyAllBtn">Copy List</button>
+            <button type="button" class="btn btn-sm btn-ghost hidden" id="heardClearAllBtn">Clear</button>
+          </div>
+        </div>
+        <div id="heardInboxList" class="heard-inbox-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
   <script src="vocab-data.js?v=7"></script>
   <script src="hebrew-match.js?v=4"></script>
-  <script src="sync.js?v=5"></script>
-  <script src="app.js?v=5"></script>
+  <script src="ai-decode.js?v=6"></script>
+  <script src="sync.js?v=6"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

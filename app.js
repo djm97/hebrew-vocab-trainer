@@ -72,6 +72,8 @@
       srs: {}, // HE->EN (reading): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       srsWrite: {}, // EN->HE (writing Hebrew): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       deletedIds: [],
+      heardInbox: [], // [{ id, raw, context, category, createdAt }]
+      deletedHeardIds: [],
       settings: {
         dailyGoal: 3,
         showNiqqud: true,
@@ -128,6 +130,11 @@
     const ui = { ...base.ui, ...(parsed.ui || {}) };
     if (ui.selectedCategory === 'General & Song') ui.selectedCategory = 'all';
 
+    const deletedHeardSet = new Set(Array.isArray(parsed.deletedHeardIds) ? parsed.deletedHeardIds : []);
+    const heardInbox = Array.isArray(parsed.heardInbox)
+      ? parsed.heardInbox.filter(it => it && it.id && it.raw && !deletedHeardSet.has(it.id))
+      : [];
+
     return {
       ...base,
       ...parsed,
@@ -138,6 +145,8 @@
       srsWrite: parsed.srsWrite || {},
       activity: parsed.activity || {},
       deletedIds: [...deletedSet],
+      heardInbox,
+      deletedHeardIds: [...deletedHeardSet],
       words,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
       settingsUpdatedAt: typeof parsed.settingsUpdatedAt === 'number' ? parsed.settingsUpdatedAt : 0,
@@ -1137,6 +1146,19 @@
     document.getElementById('themeIcon').textContent = state.settings.theme === 'dark' ? '☀' : '☾';
     document.getElementById('navLibraryCount').textContent = state.words.length;
     updateStreakBadge();
+    updateHeardBadges();
+  }
+
+  function updateHeardBadges() {
+    const count = Array.isArray(state.heardInbox) ? state.heardInbox.length : 0;
+    const todayBtn = document.getElementById('openHeardTodayBtn');
+    if (todayBtn) {
+      todayBtn.textContent = count > 0 ? `+ Heard Word (${count})` : '+ Heard Word';
+    }
+    const libBtn = document.getElementById('openHeardLibBtn');
+    if (libBtn) {
+      libBtn.textContent = count > 0 ? `Heard Inbox (${count})` : 'Heard Inbox';
+    }
   }
 
   function updateStreakBadge() {
@@ -1927,6 +1949,14 @@
     const formSel = document.getElementById('wfCategory');
     formSel.innerHTML = window.VOCAB_CATEGORIES
       .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+
+    const heardSel = document.getElementById('heardCategorySelect');
+    if (heardSel) {
+      const prevH = heardSel.value || 'auto';
+      heardSel.innerHTML = `<option value="auto">Auto-detect</option>` +
+        window.VOCAB_CATEGORIES.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+      heardSel.value = prevH;
+    }
   }
 
   function renderLibraryView() {
@@ -2077,29 +2107,33 @@
   }
 
   // ---------- Add / Edit Word Modal ----------
-  function openWordModal(editId = null) {
+  let pendingInboxClearId = null;
+
+  function openWordModal(editId = null, prefill = null) {
     const backdrop = document.getElementById('wordModalBackdrop');
     const title = document.getElementById('wordModalTitle');
     const w = editId ? wordById(editId) : null;
+    pendingInboxClearId = prefill?.inboxId || null;
 
     title.textContent = w ? 'Edit Word' : 'Add Word';
     document.getElementById('wfId').value = w ? w.id : '';
-    document.getElementById('wfHebrew').value = w ? w.hebrew : '';
-    document.getElementById('wfTranslit').value = w ? (w.transliteration || '') : '';
-    document.getElementById('wfEnglish').value = w ? w.english : '';
-    document.getElementById('wfCategory').value = w ? w.category : 'Work & Tech';
-    document.getElementById('wfSource').value = w ? (w.source || '') : '';
-    document.getElementById('wfRoot').value = w ? (w.root || '') : '';
-    document.getElementById('wfPos').value = w ? (w.pos || 'noun') : 'noun';
-    document.getElementById('wfNote').value = w ? (w.note || '') : '';
-    document.getElementById('wfExampleHe').value = w ? (w.exampleHe || '') : '';
-    document.getElementById('wfExampleEn').value = w ? (w.exampleEn || '') : '';
+    document.getElementById('wfHebrew').value = w ? w.hebrew : (prefill?.hebrew || '');
+    document.getElementById('wfTranslit').value = w ? (w.transliteration || '') : (prefill?.transliteration || '');
+    document.getElementById('wfEnglish').value = w ? w.english : (prefill?.english || '');
+    document.getElementById('wfCategory').value = w ? w.category : (prefill?.category && prefill.category !== 'auto' ? prefill.category : 'Work & Tech');
+    document.getElementById('wfSource').value = w ? (w.source || '') : (prefill?.source || '');
+    document.getElementById('wfRoot').value = w ? (w.root || '') : (prefill?.root || '');
+    document.getElementById('wfPos').value = w ? (w.pos || 'noun') : (prefill?.pos || 'noun');
+    document.getElementById('wfNote').value = w ? (w.note || '') : (prefill?.note || '');
+    document.getElementById('wfExampleHe').value = w ? (w.exampleHe || '') : (prefill?.exampleHe || '');
+    document.getElementById('wfExampleEn').value = w ? (w.exampleEn || '') : (prefill?.exampleEn || '');
 
     backdrop.classList.remove('hidden');
     setTimeout(() => document.getElementById('wfHebrew').focus(), 40);
   }
 
   function closeWordModal() {
+    pendingInboxClearId = null;
     document.getElementById('wordModalBackdrop').classList.add('hidden');
   }
 
@@ -2121,6 +2155,15 @@
 
     if (!payload.hebrew || !payload.english) return;
 
+    // Gentle duplicate check when adding a brand-new word
+    if (!id && window.HebrewAI) {
+      const dup = window.HebrewAI.findDuplicateWord(payload.hebrew, state.words);
+      if (dup) {
+        const proceed = confirm(`"${dup.hebrew}" (${dup.english}) is already in your library. Add this entry anyway?`);
+        if (!proceed) return;
+      }
+    }
+
     const now = Date.now();
     if (id) {
       const idx = state.words.findIndex(w => w.id === id);
@@ -2134,11 +2177,399 @@
       showToast('Word added to library!');
     }
 
+    if (pendingInboxClearId) {
+      removeHeardInboxItem(pendingInboxClearId, { silent: true });
+      pendingInboxClearId = null;
+    }
+
     saveState();
     syncHeaderToggles();
     closeWordModal();
+    if (!document.getElementById('heardModalBackdrop').classList.contains('hidden')) {
+      renderHeardModal();
+    }
     if (activeView === 'library') renderLibraryView();
     if (activeView === 'today') renderTodayView();
+  }
+
+  // ---------- Heard Words Inbox & AI Decoder ----------
+  const hebrewAI = window.HebrewAI || null;
+  let aiCfg = hebrewAI ? hebrewAI.loadAiConfig() : { apiKey: '', model: 'gemini-helium' };
+  const heardState = {
+    decoding: false,
+    results: [], // [{ inboxId, heard, context, ambiguous, candidates: [{ ..., selected }] }]
+  };
+
+  function renderAiSettings() {
+    const keyInp = document.getElementById('aiKeyInput');
+    const modelSel = document.getElementById('aiModelSelect');
+    const badge = document.getElementById('aiStatusBadge');
+    const statusText = document.getElementById('aiStatusText');
+    const removeBtn = document.getElementById('aiRemoveKeyBtn');
+    if (!keyInp || !badge) return;
+
+    keyInp.value = aiCfg.apiKey || '';
+    if (modelSel) modelSel.value = aiCfg.model || 'gemini-helium';
+
+    const ready = hebrewAI && hebrewAI.isAiConfigured(aiCfg);
+    statusText.classList.remove('is-error');
+    badge.className = 'status-badge';
+    if (ready) {
+      badge.classList.add('status-done');
+      badge.textContent = 'Ready';
+      statusText.textContent = `Connected to ${aiCfg.model} — ready to decode heard words with preview & confirm.`;
+    } else {
+      badge.classList.add('status-new');
+      badge.textContent = 'Not configured';
+      statusText.textContent = 'Decode rough phonetic Hebrew words you hear into full flashcards (with niqqud, root & examples) — always previewed before saving.';
+    }
+    if (removeBtn) removeBtn.classList.toggle('hidden', !ready);
+  }
+
+  function removeHeardInboxItem(itemId, { silent = false } = {}) {
+    if (!Array.isArray(state.heardInbox)) state.heardInbox = [];
+    if (!Array.isArray(state.deletedHeardIds)) state.deletedHeardIds = [];
+    state.heardInbox = state.heardInbox.filter(it => it.id !== itemId);
+    if (!state.deletedHeardIds.includes(itemId)) state.deletedHeardIds.push(itemId);
+    if (!silent) {
+      saveState();
+      updateHeardBadges();
+      renderHeardModal();
+    }
+  }
+
+  function openHeardModal() {
+    const backdrop = document.getElementById('heardModalBackdrop');
+    if (!backdrop) return;
+    backdrop.classList.remove('hidden');
+    renderHeardModal();
+    setTimeout(() => {
+      const inp = document.getElementById('heardRawInput');
+      if (inp) inp.focus();
+    }, 40);
+  }
+
+  function closeHeardModal() {
+    const backdrop = document.getElementById('heardModalBackdrop');
+    if (backdrop) backdrop.classList.add('hidden');
+  }
+
+  function saveFormToHeardInbox() {
+    const rawInp = document.getElementById('heardRawInput');
+    const ctxInp = document.getElementById('heardContextInput');
+    const catSel = document.getElementById('heardCategorySelect');
+    const rawText = (rawInp?.value || '').trim();
+    if (!rawText) {
+      showToast('Type at least one word you heard.');
+      if (rawInp) rawInp.focus();
+      return [];
+    }
+
+    const parsed = hebrewAI
+      ? hebrewAI.parseHeardInput(rawText, ctxInp?.value || '', catSel?.value || 'auto')
+      : [{ raw: rawText, context: (ctxInp?.value || '').trim(), category: catSel?.value || 'auto' }];
+
+    if (!parsed.length) return [];
+    if (!Array.isArray(state.heardInbox)) state.heardInbox = [];
+
+    const created = [];
+    const now = Date.now();
+    parsed.forEach((p, idx) => {
+      const item = {
+        id: uid('heard'),
+        raw: p.raw,
+        context: p.context || '',
+        category: p.category || 'auto',
+        createdAt: now + idx,
+      };
+      state.heardInbox.unshift(item);
+      created.push(item);
+    });
+
+    if (rawInp) rawInp.value = '';
+    if (ctxInp) ctxInp.value = '';
+    saveState();
+    updateHeardBadges();
+    renderHeardModal();
+    return created;
+  }
+
+  async function runHeardAiDecode(items) {
+    if (!items || !items.length) {
+      showToast('Nothing to decode yet.');
+      return;
+    }
+    if (!hebrewAI || !hebrewAI.isAiConfigured(aiCfg)) {
+      showToast('Add a free Gemini API key in Settings → AI Word Decoder, or tap Copy List.');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast('You are offline — your words are saved in Inbox to decode once online.');
+      return;
+    }
+
+    heardState.decoding = true;
+    heardState.results = [];
+    renderHeardModal();
+
+    try {
+      const decoded = await hebrewAI.decodeHeardWords({
+        items,
+        apiKey: aiCfg.apiKey,
+        model: aiCfg.model,
+        existingWords: state.words,
+      });
+
+      heardState.results = decoded.map(group => ({
+        ...group,
+        candidates: group.candidates.map((cand, idx) => ({
+          ...cand,
+          // Auto-select ONLY if unambiguous single match AND not a duplicate
+          selected: !group.ambiguous && group.candidates.length === 1 && idx === 0 && !cand.duplicateOf,
+        })),
+      }));
+
+      if (!heardState.results.some(g => g.candidates.length)) {
+        showToast('No Hebrew matches found — try adding a short context hint.');
+      }
+    } catch (err) {
+      showToast(err?.message || 'AI decode failed.');
+    } finally {
+      heardState.decoding = false;
+      renderHeardModal();
+    }
+  }
+
+  function addSelectedDecodedWords() {
+    let addedCount = 0;
+    const processedInboxIds = new Set();
+    const now = Date.now();
+
+    for (const group of heardState.results) {
+      const picked = group.candidates.filter(c => c.selected);
+      for (const c of picked) {
+        state.words.unshift({
+          id: uid(),
+          hebrew: c.hebrew,
+          transliteration: c.transliteration,
+          english: c.english,
+          category: c.category,
+          source: c.source || c.category,
+          root: c.root || null,
+          pos: c.pos || 'noun',
+          exampleHe: c.exampleHe || '',
+          exampleEn: c.exampleEn || '',
+          note: c.note || '',
+          addedAt: now + addedCount,
+          updatedAt: now + addedCount,
+        });
+        addedCount += 1;
+      }
+      if (picked.length && group.inboxId) {
+        processedInboxIds.add(group.inboxId);
+      }
+    }
+
+    if (!addedCount) {
+      showToast('Select at least one flashcard to add.');
+      return;
+    }
+
+    processedInboxIds.forEach(id => removeHeardInboxItem(id, { silent: true }));
+    heardState.results = [];
+    saveState();
+    syncHeaderToggles();
+    renderHeardModal();
+    if (activeView === 'library') renderLibraryView();
+    if (activeView === 'today') renderTodayView();
+    showToast(`Added ${addedCount} word${addedCount === 1 ? '' : 's'} to your library!`);
+  }
+
+  async function copyHeardInboxToClipboard() {
+    const items = state.heardInbox || [];
+    if (!items.length) return;
+    const text = hebrewAI
+      ? hebrewAI.formatInboxForCopy(items)
+      : items.map(it => it.context ? `${it.raw} (${it.context})` : it.raw).join('\n');
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast(`Copied ${items.length} heard word${items.length === 1 ? '' : 's'} to clipboard!`);
+    } catch {
+      showToast('Could not copy automatically — select text manually.');
+    }
+  }
+
+  function renderHeardModal() {
+    const inbox = Array.isArray(state.heardInbox) ? state.heardInbox : [];
+    const aiReady = !!(hebrewAI && hebrewAI.isAiConfigured(aiCfg));
+
+    // Preview section
+    const previewSection = document.getElementById('heardPreviewSection');
+    const previewList = document.getElementById('heardPreviewList');
+    const addSelectedBtn = document.getElementById('heardAddSelectedBtn');
+    const decodeInputBtn = document.getElementById('heardDecodeInputBtn');
+
+    if (decodeInputBtn) {
+      decodeInputBtn.disabled = heardState.decoding;
+      decodeInputBtn.textContent = heardState.decoding ? 'Decoding…' : (aiReady ? '✨ Decode Now' : '✨ Decode (Setup AI)');
+    }
+
+    if (previewSection && previewList) {
+      if (heardState.decoding) {
+        previewSection.classList.remove('hidden');
+        previewList.innerHTML = `<div class="heard-loading">Decoding with ${escapeHtml(aiCfg.model || 'Gemini')}…</div>`;
+        if (addSelectedBtn) addSelectedBtn.classList.add('hidden');
+      } else if (heardState.results.length) {
+        previewSection.classList.remove('hidden');
+        let selectedCount = 0;
+        heardState.results.forEach(g => g.candidates.forEach(c => { if (c.selected) selectedCount++; }));
+
+        previewList.innerHTML = heardState.results.map((group, gIdx) => `
+          <div class="heard-group">
+            <div class="heard-group-head">
+              <div>
+                Heard: <span class="heard-group-heard">${escapeHtml(group.heard)}</span>
+                ${group.context ? `<span> · ${escapeHtml(group.context)}</span>` : ''}
+              </div>
+              <span>${group.ambiguous ? 'Pick the right match(es)' : 'Review & confirm'}</span>
+            </div>
+            ${group.candidates.length ? group.candidates.map((c, cIdx) => `
+              <div class="heard-cand-card ${c.selected ? 'is-selected' : ''}" data-g="${gIdx}" data-c="${cIdx}">
+                <input type="checkbox" class="heard-cand-check" ${c.selected ? 'checked' : ''} aria-label="Select ${escapeHtml(c.hebrew)}" />
+                <div class="heard-cand-body">
+                  <div class="heard-cand-top">
+                    <div>
+                      <span class="heard-cand-he" dir="rtl">${escapeHtml(c.hebrew)}</span>
+                      ${c.transliteration ? ` <span class="heard-cand-translit">${escapeHtml(c.transliteration)}</span>` : ''}
+                    </div>
+                    <button type="button" class="mini-action" data-act="edit-cand" data-g="${gIdx}" data-c="${cIdx}">Edit</button>
+                  </div>
+                  <div class="heard-cand-en">${escapeHtml(c.english)}</div>
+                  ${c.why ? `<div class="heard-cand-why">${escapeHtml(c.why)}</div>` : ''}
+                  <div class="heard-cand-badges">
+                    <span class="cat-pill ${catPillClass(c.category)}">${escapeHtml(c.category)}</span>
+                    ${c.root ? `<span class="info-chip">שֹׁרֶשׁ: <strong dir="rtl">${escapeHtml(c.root)}</strong></span>` : ''}
+                    ${c.pos ? `<span class="info-chip">${escapeHtml(c.pos)}</span>` : ''}
+                    ${c.duplicateOf ? `<span class="heard-dup-badge" title="Matches existing entry: ${escapeHtml(c.duplicateOf.hebrew)} (${escapeHtml(c.duplicateOf.english)})">Already in Library</span>` : ''}
+                  </div>
+                  ${c.exampleHe ? `
+                    <div class="heard-cand-ex">
+                      <div class="heard-cand-ex-he" dir="rtl">${escapeHtml(c.exampleHe)}</div>
+                      ${c.exampleEn ? `<div class="heard-cand-ex-en">${escapeHtml(c.exampleEn)}</div>` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              </div>
+            `).join('') : `<div class="heard-empty">No matches returned for "${escapeHtml(group.heard)}".</div>`}
+          </div>
+        `).join('');
+
+        if (addSelectedBtn) {
+          addSelectedBtn.classList.remove('hidden');
+          addSelectedBtn.disabled = selectedCount === 0;
+          addSelectedBtn.textContent = selectedCount > 0
+            ? `Add Selected to Library (${selectedCount})`
+            : 'Select match(es) to add';
+        }
+
+        previewList.querySelectorAll('.heard-cand-card').forEach(card => {
+          const gIdx = Number(card.dataset.g);
+          const cIdx = Number(card.dataset.c);
+          card.addEventListener('click', e => {
+            if (e.target.closest('[data-act="edit-cand"]')) return;
+            const cand = heardState.results[gIdx]?.candidates?.[cIdx];
+            if (!cand) return;
+            cand.selected = !cand.selected;
+            renderHeardModal();
+          });
+        });
+
+        previewList.querySelectorAll('[data-act="edit-cand"]').forEach(btn => {
+          btn.addEventListener('click', e => {
+            e.stopPropagation();
+            const gIdx = Number(btn.dataset.g);
+            const cIdx = Number(btn.dataset.c);
+            const group = heardState.results[gIdx];
+            const cand = group?.candidates?.[cIdx];
+            if (!cand) return;
+            openWordModal(null, { ...cand, inboxId: group.inboxId });
+          });
+        });
+      } else {
+        previewSection.classList.add('hidden');
+        previewList.innerHTML = '';
+      }
+    }
+
+    // Saved Inbox section
+    const inboxTitle = document.getElementById('heardInboxTitle');
+    const inboxList = document.getElementById('heardInboxList');
+    const decodeAllBtn = document.getElementById('heardDecodeAllBtn');
+    const copyAllBtn = document.getElementById('heardCopyAllBtn');
+    const clearAllBtn = document.getElementById('heardClearAllBtn');
+
+    if (inboxTitle) inboxTitle.textContent = `Saved Inbox (${inbox.length})`;
+    if (decodeAllBtn) {
+      decodeAllBtn.classList.toggle('hidden', inbox.length === 0);
+      decodeAllBtn.disabled = heardState.decoding;
+      decodeAllBtn.textContent = inbox.length > 12 ? '✨ Decode Next 12' : `✨ Decode All (${inbox.length})`;
+    }
+    if (copyAllBtn) copyAllBtn.classList.toggle('hidden', inbox.length === 0);
+    if (clearAllBtn) clearAllBtn.classList.toggle('hidden', inbox.length === 0);
+
+    if (inboxList) {
+      if (!inbox.length) {
+        inboxList.innerHTML = `<div class="heard-empty">Your Heard Words Inbox is empty. Jot down any word you hear above — it works offline and syncs across your devices.</div>`;
+      } else {
+        inboxList.innerHTML = inbox.map(it => `
+          <div class="heard-inbox-item" data-id="${escapeHtml(it.id)}">
+            <div class="heard-item-main">
+              <div class="heard-item-word">${escapeHtml(it.raw)}</div>
+              <div class="heard-item-meta">
+                ${it.context ? `<span>${escapeHtml(it.context)}</span>` : ''}
+                ${it.category && it.category !== 'auto' ? `<span class="cat-pill ${catPillClass(it.category)}">${escapeHtml(it.category)}</span>` : ''}
+              </div>
+            </div>
+            <div class="heard-item-actions">
+              <button type="button" class="mini-action" data-act="decode-one" title="Decode with AI" ${heardState.decoding ? 'disabled' : ''}>✨</button>
+              <button type="button" class="mini-action" data-act="manual-one" title="Fill in manually">Edit</button>
+              <button type="button" class="mini-action danger" data-act="delete-one" title="Remove">×</button>
+            </div>
+          </div>
+        `).join('');
+
+        inboxList.querySelectorAll('.heard-inbox-item').forEach(row => {
+          const itemId = row.dataset.id;
+          const item = inbox.find(x => x.id === itemId);
+          if (!item) return;
+
+          row.querySelector('[data-act="decode-one"]').addEventListener('click', () => runHeardAiDecode([item]));
+          row.querySelector('[data-act="manual-one"]').addEventListener('click', () => {
+            const isHebrew = /[\u0590-\u05FF]/.test(item.raw);
+            openWordModal(null, {
+              inboxId: item.id,
+              hebrew: isHebrew ? item.raw : '',
+              transliteration: isHebrew ? '' : item.raw,
+              note: item.context ? `Heard in context: ${item.context}` : '',
+              category: item.category && item.category !== 'auto' ? item.category : 'General',
+            });
+          });
+          row.querySelector('[data-act="delete-one"]').addEventListener('click', () => removeHeardInboxItem(itemId));
+        });
+      }
+    }
   }
 
   // ---------- Render: Settings View ----------
@@ -2151,6 +2582,7 @@
     document.getElementById('settingQuizDir').value = state.settings.quizDirection;
     document.getElementById('settingDark').checked = state.settings.theme === 'dark';
     renderSyncSettings();
+    renderAiSettings();
   }
 
   function downloadFile(filename, content, mime) {
@@ -2236,6 +2668,8 @@
       startWriteBtn.addEventListener('click', () => startSession({ mode: 'write' }));
     }
     document.getElementById('startQuizBtn').addEventListener('click', () => startSession({ mode: 'quiz' }));
+    const openHeardTodayBtn = document.getElementById('openHeardTodayBtn');
+    if (openHeardTodayBtn) openHeardTodayBtn.addEventListener('click', openHeardModal);
     document.getElementById('learnMoreBtn').addEventListener('click', () => startSession({ mode: 'daily', extraNew: true }));
     document.getElementById('shuffleTodayBtn').addEventListener('click', swapUnstartedTodayWords);
 
@@ -2254,18 +2688,102 @@
 
     // Library actions
     document.getElementById('addWordBtn').addEventListener('click', () => openWordModal(null));
+    const openHeardLibBtn = document.getElementById('openHeardLibBtn');
+    if (openHeardLibBtn) openHeardLibBtn.addEventListener('click', openHeardModal);
     ['librarySearch', 'libraryCategorySelect', 'libraryStatusSelect', 'librarySortSelect'].forEach(id => {
       const el = document.getElementById(id);
       el.addEventListener(id === 'librarySearch' ? 'input' : 'change', renderLibraryView);
     });
 
-    // Modal
+    // Modal (Add/Edit Word)
     document.getElementById('closeWordModalBtn').addEventListener('click', closeWordModal);
     document.getElementById('cancelWordModalBtn').addEventListener('click', closeWordModal);
     document.getElementById('wordModalBackdrop').addEventListener('click', e => {
       if (e.target.id === 'wordModalBackdrop') closeWordModal();
     });
     document.getElementById('wordForm').addEventListener('submit', saveWordForm);
+
+    // Modal (Heard Words Inbox & AI Decode)
+    const closeHeardBtn = document.getElementById('closeHeardModalBtn');
+    if (closeHeardBtn) closeHeardBtn.addEventListener('click', closeHeardModal);
+    const heardBackdrop = document.getElementById('heardModalBackdrop');
+    if (heardBackdrop) {
+      heardBackdrop.addEventListener('click', e => {
+        if (e.target.id === 'heardModalBackdrop') closeHeardModal();
+      });
+    }
+    const heardForm = document.getElementById('heardCaptureForm');
+    if (heardForm) {
+      heardForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const created = saveFormToHeardInbox();
+        if (created.length) {
+          showToast(`Saved ${created.length} word${created.length === 1 ? '' : 's'} to Heard Inbox!`);
+        }
+      });
+    }
+    const heardDecodeInputBtn = document.getElementById('heardDecodeInputBtn');
+    if (heardDecodeInputBtn) {
+      heardDecodeInputBtn.addEventListener('click', async () => {
+        const rawText = (document.getElementById('heardRawInput')?.value || '').trim();
+        if (!hebrewAI || !hebrewAI.isAiConfigured(aiCfg)) {
+          if (rawText) {
+            saveFormToHeardInbox();
+            showToast('Saved to Inbox! Add a free Gemini key in Settings to decode with AI.');
+          } else {
+            closeHeardModal();
+            switchView('settings');
+            const card = document.getElementById('aiDecoderCard');
+            if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          return;
+        }
+        const created = rawText ? saveFormToHeardInbox() : [];
+        const targets = created.length ? created : (state.heardInbox || []).slice(0, 12);
+        if (!targets.length) {
+          showToast('Type a word you heard first.');
+          return;
+        }
+        await runHeardAiDecode(targets);
+      });
+    }
+    const heardDecodeAllBtn = document.getElementById('heardDecodeAllBtn');
+    if (heardDecodeAllBtn) {
+      heardDecodeAllBtn.addEventListener('click', async () => {
+        const targets = (state.heardInbox || []).slice(0, 12);
+        if (!targets.length) return;
+        await runHeardAiDecode(targets);
+      });
+    }
+    const heardCopyAllBtn = document.getElementById('heardCopyAllBtn');
+    if (heardCopyAllBtn) heardCopyAllBtn.addEventListener('click', copyHeardInboxToClipboard);
+    const heardClearAllBtn = document.getElementById('heardClearAllBtn');
+    if (heardClearAllBtn) {
+      heardClearAllBtn.addEventListener('click', () => {
+        const inbox = state.heardInbox || [];
+        if (!inbox.length) return;
+        if (!confirm(`Clear all ${inbox.length} word${inbox.length === 1 ? '' : 's'} from your Heard Inbox?`)) return;
+        if (!Array.isArray(state.deletedHeardIds)) state.deletedHeardIds = [];
+        inbox.forEach(it => {
+          if (!state.deletedHeardIds.includes(it.id)) state.deletedHeardIds.push(it.id);
+        });
+        state.heardInbox = [];
+        heardState.results = [];
+        saveState();
+        updateHeardBadges();
+        renderHeardModal();
+        showToast('Cleared Heard Inbox.');
+      });
+    }
+    const heardAddSelectedBtn = document.getElementById('heardAddSelectedBtn');
+    if (heardAddSelectedBtn) heardAddSelectedBtn.addEventListener('click', addSelectedDecodedWords);
+    const heardDismissPreviewBtn = document.getElementById('heardDismissPreviewBtn');
+    if (heardDismissPreviewBtn) {
+      heardDismissPreviewBtn.addEventListener('click', () => {
+        heardState.results = [];
+        renderHeardModal();
+      });
+    }
 
     // Settings
     document.getElementById('goalMinusBtn').addEventListener('click', () => {
@@ -2417,6 +2935,74 @@
       });
     }
 
+    // AI Word Decoder Settings Controls
+    const aiKeyToggleBtn = document.getElementById('aiKeyToggleBtn');
+    if (aiKeyToggleBtn) {
+      aiKeyToggleBtn.addEventListener('click', () => {
+        const inp = document.getElementById('aiKeyInput');
+        const showing = inp.type === 'text';
+        inp.type = showing ? 'password' : 'text';
+        aiKeyToggleBtn.textContent = showing ? 'Show' : 'Hide';
+      });
+    }
+
+    const aiModelSel = document.getElementById('aiModelSelect');
+    if (aiModelSel) {
+      aiModelSel.addEventListener('change', e => {
+        aiCfg.model = e.target.value;
+        if (hebrewAI) hebrewAI.saveAiConfig(aiCfg);
+        renderAiSettings();
+      });
+    }
+
+    const aiSaveTestBtn = document.getElementById('aiSaveTestBtn');
+    if (aiSaveTestBtn) {
+      aiSaveTestBtn.addEventListener('click', async () => {
+        if (!hebrewAI) return;
+        const apiKey = (document.getElementById('aiKeyInput')?.value || '').trim();
+        const model = document.getElementById('aiModelSelect')?.value || 'gemini-helium';
+        if (!apiKey) {
+          showToast('Paste your Gemini API key first.');
+          return;
+        }
+        aiSaveTestBtn.disabled = true;
+        aiSaveTestBtn.textContent = 'Testing…';
+        const statusText = document.getElementById('aiStatusText');
+        const badge = document.getElementById('aiStatusBadge');
+        try {
+          await hebrewAI.testApiKey({ apiKey, model });
+          aiCfg = { apiKey, model };
+          hebrewAI.saveAiConfig(aiCfg);
+          renderAiSettings();
+          showToast(`Gemini key verified (${model})!`);
+        } catch (err) {
+          if (badge) {
+            badge.className = 'status-badge status-error';
+            badge.textContent = 'Error';
+          }
+          if (statusText) {
+            statusText.textContent = err?.message || 'Could not verify API key.';
+            statusText.classList.add('is-error');
+          }
+          showToast(err?.message || 'Could not verify Gemini API key.');
+        } finally {
+          aiSaveTestBtn.disabled = false;
+          aiSaveTestBtn.textContent = 'Save & Test Key';
+        }
+      });
+    }
+
+    const aiRemoveKeyBtn = document.getElementById('aiRemoveKeyBtn');
+    if (aiRemoveKeyBtn) {
+      aiRemoveKeyBtn.addEventListener('click', () => {
+        if (!confirm('Remove the saved Gemini API key from this browser?')) return;
+        aiCfg = { ...aiCfg, apiKey: '' };
+        if (hebrewAI) hebrewAI.saveAiConfig(aiCfg);
+        renderAiSettings();
+        showToast('Gemini API key removed.');
+      });
+    }
+
     // Export / Import
     document.getElementById('exportJsonBtn').addEventListener('click', () => {
       downloadFile(`shalosh-bayom-backup-${todayKey()}.json`, JSON.stringify(state, null, 2), 'application/json');
@@ -2509,6 +3095,8 @@
       if (e.key === 'Escape') {
         if (!document.getElementById('wordModalBackdrop').classList.contains('hidden')) {
           closeWordModal();
+        } else if (!document.getElementById('heardModalBackdrop').classList.contains('hidden')) {
+          closeHeardModal();
         } else if (activeView === 'study') {
           switchView('today');
         }

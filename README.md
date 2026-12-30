@@ -17,6 +17,7 @@ Sync your streak, review intervals, and custom words automatically between phone
 - `styles.css` — Light/dark editorial theme
 - `vocab-data.js` — Curated vocabulary dataset
 - `hebrew-match.js` — Smart Hebrew spelling matcher (*ktiv male*, progressive letter hints, letter diffs)
+- `ai-decode.js` — Optional Gemini AI heard-word decoder, bulk parser & duplicate detector
 - `sync.js` — GitHub Contents API sync & offline conflict-merge engine
-- `app.js` — Dual-direction SM-2 engine, daily queue, Write Hebrew, quizzes, Library CRUD & backups
+- `app.js` — Dual-direction SM-2 engine, daily queue, Write Hebrew, Heard Words Inbox, quizzes, Library CRUD & backups
 - `manifest.json`, `sw.js`, `icon*.png`, `icon.svg` — iPhone PWA & offline caching
