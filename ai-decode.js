@@ -49,7 +49,7 @@
    *   "sochel (snake)"
    *   "mitlamtim\nlehaftiach\nmagbir"
    */
-  function parseHeardInput(rawText, sharedContext = '', defaultCategory = 'auto') {
+  function parseHeardInput(rawText, sharedContext = '', defaultCategory = 'auto', defaultSource = '') {
     const lines = String(rawText || '')
       .split(/[\n,;]+/)
       .map(s => s.trim())
@@ -57,6 +57,7 @@
 
     const out = [];
     const ctxFallback = String(sharedContext || '').trim();
+    const srcFallback = String(defaultSource || '').trim();
 
     for (const line of lines) {
       let wordPart = line;
@@ -81,6 +82,7 @@
           raw: wordPart,
           context: itemCtx,
           category: defaultCategory || 'auto',
+          source: srcFallback,
         });
       }
     }
@@ -95,7 +97,10 @@
       .map(it => {
         const parts = [it.raw];
         if (it.context) parts.push(`(${it.context})`);
-        if (it.category && it.category !== 'auto') parts.push(`[${it.category}]`);
+        const tags = [];
+        if (it.category && it.category !== 'auto') tags.push(it.category);
+        if (it.source) tags.push(it.source);
+        if (tags.length) parts.push(`[${tags.join(' · ')}]`);
         return parts.join(' ');
       })
       .join('\n');
@@ -129,32 +134,38 @@
     return null;
   }
 
-  const VALID_CATEGORIES = ['Parashah', 'Sifsei Chaim', 'Work & Tech', 'General', 'Song'];
+  const DEFAULT_VALID_CATEGORIES = ['Parashah', 'Sefarim', 'Work & Tech', 'General', 'Song'];
   const VALID_POS = ['noun', 'verb', 'adj', 'adv', 'phrase', 'idiom'];
 
-  function buildDecodePrompt(items) {
+  function buildDecodePrompt(items, availableCategories = DEFAULT_VALID_CATEGORIES) {
+    const catList = Array.isArray(availableCategories) && availableCategories.length
+      ? availableCategories
+      : DEFAULT_VALID_CATEGORIES;
+
     const serialized = items.map((it, idx) => ({
       index: idx,
-      heard: it.raw,
+      word: it.raw,
       context: it.context || '',
       preferredCategory: it.category && it.category !== 'auto' ? it.category : '',
+      sourceBook: it.source || '',
     }));
 
     return [
-      'You are an expert Israeli Hebrew linguist and language teacher helping a developer living in Israel learn spoken Hebrew, work/tech meeting Hebrew, Parashah, Sifsei Chaim, and everyday Hebrew.',
-      'The user jotted down words they heard (often in rough phonetic transliteration, or Hebrew without niqqud) with optional brief context.',
+      'You are an expert Israeli Hebrew & Torah/Rabbinic Hebrew linguist helping a developer living in Israel learn spoken Hebrew, work/tech meeting Hebrew, Parashah, Sefarim (Mussar & Halacha books), and everyday Hebrew.',
+      'The user jotted down words they heard (often in rough phonetic transliteration) OR read in a Hebrew book/sefer (often unpointed Hebrew) with optional source/book name and brief context.',
       '',
       'Task: Decode each item into accurate Hebrew vocabulary flashcard candidate(s).',
       'Rules:',
-      '1. Always include accurate, natural Hebrew with full niqqud in "hebrew". If the heard form is conjugated (e.g. "mitlamtim" or "zochel"), write "מִתְלַבְּטִים (לְהִתְלַבֵּט)" or "זוֹחֵל (לִזְחֹל)" so both the heard form and infinitive are clear.',
-      '2. If a heard word is unambiguous (or context clearly resolves it), return 1 candidate (mark "ambiguous": false).',
-      '3. If a heard word is phonetically ambiguous without enough context (e.g. "sochel" could be זוֹחֵל crawling, סוּכַּל thwarted, or סוֹבֵל suffering; or "lehafil" could be לְהַפְעִיל activate vs לְהַפִּיל crash), return the top 2-3 most likely candidates in "candidates" and set "ambiguous": true so the user can choose the exact one they meant!',
-      '4. For "category", use ONLY one of: "Parashah", "Sifsei Chaim", "Work & Tech", "General", "Song". Respect preferredCategory when provided.',
-      '5. For "pos", use ONLY one of: "noun", "verb", "adj", "adv", "phrase", "idiom".',
-      '6. Provide the Hebrew 3-4 letter shoresh in "root" formatted with hyphens like "ז-ח-ל" (or null if loanword/no shoresh).',
-      '7. Provide a short, natural modern Israeli Hebrew example sentence with full niqqud in "exampleHe" and its English translation in "exampleEn".',
-      '8. In "note", mention Ktiv male spelling if unpointed spelling adds ו/י (format: "Ktiv male: ..."), plus useful work/slang nuance or confusable sound-alikes.',
-      '9. In "why", write a crisp 5-12 word explanation of why this matches what they heard.',
+      '1. Always include accurate, natural Hebrew with full niqqud in "hebrew". If the form is conjugated (e.g. "mitlamtim" or "zochel"), write "מִתְלַבְּטִים (לְהִתְלַבֵּט)" or "זוֹחֵל (לִזְחֹל)" so both the encountered form and infinitive are clear.',
+      '2. Respect the register! If preferredCategory is "Sefarim" or sourceBook mentions a sefer / Halacha / Mussar / Gemara book, prioritize the Rabbinic/Halachic/Torah meaning (not modern slang). If Work & Tech, prioritize Israeli tech/office usage.',
+      '3. If a word is unambiguous (or context/book clearly resolves it), return 1 candidate ("ambiguous": false). If phonetically ambiguous without enough context, return the top 2-3 likely candidates ("ambiguous": true) so the user can pick.',
+      `4. For "category", use ONLY one of: ${catList.map(c => `"${c}"`).join(', ')}. Respect preferredCategory when provided.`,
+      '5. For "source", preserve sourceBook verbatim when provided (e.g. "Halacha Sefer", "Sifsei Chaim").',
+      '6. For "pos", use ONLY one of: "noun", "verb", "adj", "adv", "phrase", "idiom".',
+      '7. Provide the Hebrew 3-4 letter shoresh in "root" formatted with hyphens like "ז-ח-ל" (or null if loanword/no shoresh).',
+      '8. Provide a short, natural Hebrew example sentence with full niqqud in "exampleHe" and its English translation in "exampleEn".',
+      '9. In "note", mention Ktiv male spelling if unpointed spelling adds ו/י (format: "Ktiv male: ..."), plus useful nuance or confusable sound-alikes.',
+      '10. In "why", write a crisp 5-12 word explanation of why this matches what they heard or read.',
       '',
       'Return ONLY valid JSON matching this exact structure:',
       '{',
@@ -187,17 +198,21 @@
     ].join('\n');
   }
 
-  function sanitizeCandidate(c, fallbackCat) {
-    const cat = VALID_CATEGORIES.includes(c?.category)
+  function sanitizeCandidate(c, fallbackCat, fallbackSource, availableCategories = DEFAULT_VALID_CATEGORIES) {
+    const validCats = Array.isArray(availableCategories) && availableCategories.length
+      ? availableCategories
+      : DEFAULT_VALID_CATEGORIES;
+    const cat = validCats.includes(c?.category)
       ? c.category
-      : (VALID_CATEGORIES.includes(fallbackCat) ? fallbackCat : 'General');
+      : (validCats.includes(fallbackCat) ? fallbackCat : 'General');
     const pos = VALID_POS.includes(c?.pos) ? c.pos : 'noun';
+    const src = String(fallbackSource || c?.source || (cat === 'Work & Tech' ? 'Work Meeting' : cat)).trim();
     return {
       hebrew: String(c?.hebrew || '').trim(),
       transliteration: String(c?.transliteration || '').trim(),
       english: String(c?.english || '').trim(),
       category: cat,
-      source: String(c?.source || (cat === 'Work & Tech' ? 'Work Meeting' : cat)).trim(),
+      source: src,
       root: c?.root ? String(c.root).trim() : null,
       pos,
       exampleHe: String(c?.exampleHe || '').trim(),
@@ -279,13 +294,20 @@
     return true;
   }
 
-  async function decodeHeardWords({ items, apiKey, model, existingWords = [], fetchFn = fetch }) {
+  async function decodeHeardWords({
+    items,
+    apiKey,
+    model,
+    existingWords = [],
+    availableCategories = DEFAULT_VALID_CATEGORIES,
+    fetchFn = fetch,
+  }) {
     if (!Array.isArray(items) || !items.length) {
-      throw new Error('Add at least one heard word to decode.');
+      throw new Error('Add at least one word to decode.');
     }
     // Cap batch size to 12 per call for high accuracy and fast response
     const batch = items.slice(0, 12);
-    const prompt = buildDecodePrompt(batch);
+    const prompt = buildDecodePrompt(batch, availableCategories);
     const rawText = await callGemini({ apiKey, model, prompt, fetchFn });
     const parsed = JSON.parse(extractJsonText(rawText));
 
@@ -294,9 +316,9 @@
     }
 
     return parsed.results.map((entry, idx) => {
-      const srcItem = batch[typeof entry.index === 'number' ? entry.index : idx] || batch[idx] || { raw: entry.heard || '', context: '', category: 'auto' };
+      const srcItem = batch[typeof entry.index === 'number' ? entry.index : idx] || batch[idx] || { raw: entry.heard || '', context: '', category: 'auto', source: '' };
       const candidates = (Array.isArray(entry.candidates) ? entry.candidates : [])
-        .map(c => sanitizeCandidate(c, srcItem.category))
+        .map(c => sanitizeCandidate(c, srcItem.category, srcItem.source, availableCategories))
         .filter(c => c.hebrew && c.english)
         .map(c => {
           const dup = findDuplicateWord(c.hebrew, existingWords);
@@ -310,6 +332,7 @@
         inboxId: srcItem.id || null,
         heard: srcItem.raw || entry.heard || '',
         context: srcItem.context || '',
+        source: srcItem.source || '',
         ambiguous: !!entry.ambiguous || candidates.length > 1,
         candidates,
       };

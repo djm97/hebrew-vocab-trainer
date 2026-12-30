@@ -43,8 +43,38 @@
       .replace(/'/g, '&#39;');
   }
 
+  const CUSTOM_CATEGORY_PALETTE = ['#2A7B88', '#3F5D99', '#6B7D3B', '#9E4B63', '#52687A'];
+
+  function allCategories() {
+    const map = new Map();
+    for (const c of (window.VOCAB_CATEGORIES || [])) {
+      map.set(c.id, c);
+    }
+    const customList = (typeof state !== 'undefined' && state && Array.isArray(state.customCategories))
+      ? state.customCategories
+      : [];
+    for (const c of customList) {
+      if (c && c.id && !map.has(c.id)) {
+        map.set(c.id, c);
+      }
+    }
+    // Safety net: ensure any category referenced on an existing word is always selectable
+    const wordsList = (typeof state !== 'undefined' && state && Array.isArray(state.words)) ? state.words : [];
+    for (const w of wordsList) {
+      if (w && w.category && !map.has(w.category)) {
+        map.set(w.category, {
+          id: w.category,
+          label: w.category,
+          he: '',
+          color: CUSTOM_CATEGORY_PALETTE[map.size % CUSTOM_CATEGORY_PALETTE.length],
+        });
+      }
+    }
+    return [...map.values()];
+  }
+
   function categoryMeta(catId) {
-    return window.VOCAB_CATEGORIES.find(c => c.id === catId) || {
+    return allCategories().find(c => c.id === catId) || {
       id: catId,
       label: catId,
       he: '',
@@ -54,10 +84,30 @@
 
   function catPillClass(catId) {
     if (catId === 'Parashah') return 'cat-parashah';
-    if (catId === 'Sifsei Chaim') return 'cat-sifsei';
+    if (catId === 'Sefarim' || catId === 'Sifsei Chaim') return 'cat-sifsei';
     if (catId === 'Work & Tech') return 'cat-work';
+    if (catId === 'General') return 'cat-general';
     if (catId === 'Song') return 'cat-song';
-    return 'cat-general';
+    return 'cat-custom';
+  }
+
+  function addCustomCategory(rawName) {
+    const clean = String(rawName || '').trim().replace(/\s+/g, ' ');
+    if (!clean) return null;
+    const existing = allCategories().find(
+      c => c.id.toLowerCase() === clean.toLowerCase() || c.label.toLowerCase() === clean.toLowerCase()
+    );
+    if (existing) return existing.id;
+
+    if (!Array.isArray(state.customCategories)) state.customCategories = [];
+    const color = CUSTOM_CATEGORY_PALETTE[state.customCategories.length % CUSTOM_CATEGORY_PALETTE.length];
+    state.customCategories.push({ id: clean, label: clean, he: '', color });
+    saveState({ isSettings: true });
+    populateCategoryDropdowns();
+    if (activeView === 'today') renderTodayView();
+    if (activeView === 'library') renderLibraryView();
+    showToast(`Added "${clean}" collection!`);
+    return clean;
   }
 
   function uid(prefix = 'custom') {
@@ -72,7 +122,8 @@
       srs: {}, // HE->EN (reading): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       srsWrite: {}, // EN->HE (writing Hebrew): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       deletedIds: [],
-      heardInbox: [], // [{ id, raw, context, category, createdAt }]
+      customCategories: [], // [{ id, label, he, color }]
+      heardInbox: [], // [{ id, raw, context, category, source, createdAt }]
       deletedHeardIds: [],
       settings: {
         dailyGoal: 3,
@@ -102,7 +153,7 @@
     const deletedSet = new Set(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []);
     let words = Array.isArray(parsed.words) && parsed.words.length ? [...parsed.words] : base.words;
 
-    // Auto-merge newly added default words, refresh notes, and migrate legacy 'General & Song' category
+    // Auto-merge newly added default words, refresh notes, and migrate legacy categories
     const byId = new Map(words.map(w => [w.id, w]));
     const newDefaults = [];
     for (const def of base.words) {
@@ -115,12 +166,18 @@
         if (cur.category === 'General & Song') {
           cur.category = def.category;
           if (cur.source === 'Song / Context') cur.source = def.source;
+        } else if (cur.category === 'Sifsei Chaim') {
+          cur.category = 'Sefarim';
+          if (cur.source === 'Ashrei (Mincha)') cur.source = def.source;
         }
       }
     }
     for (const w of words) {
       if (w.category === 'General & Song') {
         w.category = 'General';
+      } else if (w.category === 'Sifsei Chaim') {
+        w.category = 'Sefarim';
+        if (!w.source || w.source === 'Ashrei (Mincha)') w.source = 'Sifsei Chaim';
       }
     }
     if (newDefaults.length) {
@@ -129,10 +186,25 @@
 
     const ui = { ...base.ui, ...(parsed.ui || {}) };
     if (ui.selectedCategory === 'General & Song') ui.selectedCategory = 'all';
+    if (ui.selectedCategory === 'Sifsei Chaim') ui.selectedCategory = 'Sefarim';
+
+    const customCategories = Array.isArray(parsed.customCategories)
+      ? parsed.customCategories.filter(c => c && c.id && c.label && c.id !== 'General & Song' && c.id !== 'Sifsei Chaim')
+      : [];
 
     const deletedHeardSet = new Set(Array.isArray(parsed.deletedHeardIds) ? parsed.deletedHeardIds : []);
     const heardInbox = Array.isArray(parsed.heardInbox)
-      ? parsed.heardInbox.filter(it => it && it.id && it.raw && !deletedHeardSet.has(it.id))
+      ? parsed.heardInbox
+          .filter(it => it && it.id && it.raw && !deletedHeardSet.has(it.id))
+          .map(it => {
+            const copy = { ...it };
+            if (copy.category === 'General & Song') copy.category = 'General';
+            if (copy.category === 'Sifsei Chaim') {
+              copy.category = 'Sefarim';
+              if (!copy.source) copy.source = 'Sifsei Chaim';
+            }
+            return copy;
+          })
       : [];
 
     return {
@@ -145,6 +217,7 @@
       srsWrite: parsed.srsWrite || {},
       activity: parsed.activity || {},
       deletedIds: [...deletedSet],
+      customCategories,
       heardInbox,
       deletedHeardIds: [...deletedHeardSet],
       words,
@@ -389,6 +462,7 @@
       if (res.changedLocal || mode === 'pull') {
         state = normalizeState(res.state);
         saveState({ sync: false, touch: false });
+        populateCategoryDropdowns();
         syncHeaderToggles();
         if (activeView !== 'study') {
           rerenderActiveView();
@@ -1153,11 +1227,11 @@
     const count = Array.isArray(state.heardInbox) ? state.heardInbox.length : 0;
     const todayBtn = document.getElementById('openHeardTodayBtn');
     if (todayBtn) {
-      todayBtn.textContent = count > 0 ? `+ Heard Word (${count})` : '+ Heard Word';
+      todayBtn.textContent = count > 0 ? `+ Capture Word (${count})` : '+ Capture Word';
     }
     const libBtn = document.getElementById('openHeardLibBtn');
     if (libBtn) {
-      libBtn.textContent = count > 0 ? `Heard Inbox (${count})` : 'Heard Inbox';
+      libBtn.textContent = count > 0 ? `Word Inbox (${count})` : 'Word Inbox';
     }
   }
 
@@ -1242,9 +1316,10 @@
     // Category Filter Strip
     const filterStrip = document.getElementById('todayCategoryFilter');
     const allCount = state.words.length;
+    const cats = allCategories();
     const chips = [
       { id: 'all', label: 'All Collections', count: allCount, color: 'var(--primary)' },
-      ...window.VOCAB_CATEGORIES.map(c => ({
+      ...cats.map(c => ({
         id: c.id,
         label: c.label,
         count: state.words.filter(w => w.category === c.id).length,
@@ -1363,7 +1438,7 @@
 
     // Category Progress Grid
     const cpGrid = document.getElementById('categoryProgressGrid');
-    cpGrid.innerHTML = window.VOCAB_CATEGORIES.map(c => {
+    cpGrid.innerHTML = allCategories().map(c => {
       const list = state.words.filter(w => w.category === c.id);
       const total = list.length || 1;
       const mastered = list.filter(w => wordStatus(w.id) === 'mastered').length;
@@ -1939,24 +2014,46 @@
   }
 
   // ---------- Render: Library View ----------
+  function populateSourceSuggestions() {
+    const dl = document.getElementById('sourceSuggestions');
+    if (!dl) return;
+    const sources = new Set(['Sifsei Chaim', 'Halacha Sefer', 'Work Meeting', 'Bereshit', 'General', 'Song']);
+    for (const w of (state.words || [])) {
+      if (w && w.source && w.source.trim()) sources.add(w.source.trim());
+    }
+    for (const h of (state.heardInbox || [])) {
+      if (h && h.source && h.source.trim()) sources.add(h.source.trim());
+    }
+    dl.innerHTML = [...sources]
+      .sort((a, b) => a.localeCompare(b))
+      .map(s => `<option value="${escapeHtml(s)}"></option>`)
+      .join('');
+  }
+
   function populateCategoryDropdowns() {
+    const cats = allCategories();
     const filterSel = document.getElementById('libraryCategorySelect');
     const prev = filterSel.value || 'all';
     filterSel.innerHTML = `<option value="all">All categories</option>` +
-      window.VOCAB_CATEGORIES.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
-    filterSel.value = prev;
+      cats.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+    filterSel.value = [...filterSel.options].some(o => o.value === prev) ? prev : 'all';
 
     const formSel = document.getElementById('wfCategory');
-    formSel.innerHTML = window.VOCAB_CATEGORIES
-      .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+    const prevF = formSel.value || '';
+    formSel.innerHTML =
+      cats.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('') +
+      `<option value="__new__">+ New Category…</option>`;
+    if (prevF && [...formSel.options].some(o => o.value === prevF)) formSel.value = prevF;
 
     const heardSel = document.getElementById('heardCategorySelect');
     if (heardSel) {
       const prevH = heardSel.value || 'auto';
       heardSel.innerHTML = `<option value="auto">Auto-detect</option>` +
-        window.VOCAB_CATEGORIES.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
-      heardSel.value = prevH;
+        cats.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('') +
+        `<option value="__new__">+ New Category…</option>`;
+      heardSel.value = [...heardSel.options].some(o => o.value === prevH) ? prevH : 'auto';
     }
+    populateSourceSuggestions();
   }
 
   function renderLibraryView() {
@@ -2128,6 +2225,8 @@
     document.getElementById('wfExampleHe').value = w ? (w.exampleHe || '') : (prefill?.exampleHe || '');
     document.getElementById('wfExampleEn').value = w ? (w.exampleEn || '') : (prefill?.exampleEn || '');
 
+    const wfNewRow = document.getElementById('wfNewCatRow');
+    if (wfNewRow) wfNewRow.classList.add('hidden');
     backdrop.classList.remove('hidden');
     setTimeout(() => document.getElementById('wfHebrew').focus(), 40);
   }
@@ -2140,11 +2239,16 @@
   function saveWordForm(e) {
     e.preventDefault();
     const id = document.getElementById('wfId').value.trim();
+    const chosenCat = document.getElementById('wfCategory').value;
+    if (chosenCat === '__new__') {
+      showToast('Finish adding your new category first.');
+      return;
+    }
     const payload = {
       hebrew: document.getElementById('wfHebrew').value.trim(),
       transliteration: document.getElementById('wfTranslit').value.trim(),
       english: document.getElementById('wfEnglish').value.trim(),
-      category: document.getElementById('wfCategory').value,
+      category: chosenCat,
       source: document.getElementById('wfSource').value.trim() || 'Custom',
       root: document.getElementById('wfRoot').value.trim() || null,
       pos: document.getElementById('wfPos').value,
@@ -2182,6 +2286,7 @@
       pendingInboxClearId = null;
     }
 
+    populateSourceSuggestions();
     saveState();
     syncHeaderToggles();
     closeWordModal();
@@ -2257,17 +2362,20 @@
   function saveFormToHeardInbox() {
     const rawInp = document.getElementById('heardRawInput');
     const ctxInp = document.getElementById('heardContextInput');
+    const srcInp = document.getElementById('heardSourceInput');
     const catSel = document.getElementById('heardCategorySelect');
     const rawText = (rawInp?.value || '').trim();
     if (!rawText) {
-      showToast('Type at least one word you heard.');
+      showToast('Type at least one word you heard or read.');
       if (rawInp) rawInp.focus();
       return [];
     }
 
+    const chosenCat = catSel && catSel.value && catSel.value !== '__new__' ? catSel.value : 'auto';
+    const chosenSource = (srcInp?.value || '').trim();
     const parsed = hebrewAI
-      ? hebrewAI.parseHeardInput(rawText, ctxInp?.value || '', catSel?.value || 'auto')
-      : [{ raw: rawText, context: (ctxInp?.value || '').trim(), category: catSel?.value || 'auto' }];
+      ? hebrewAI.parseHeardInput(rawText, ctxInp?.value || '', chosenCat, chosenSource)
+      : [{ raw: rawText, context: (ctxInp?.value || '').trim(), category: chosenCat, source: chosenSource }];
 
     if (!parsed.length) return [];
     if (!Array.isArray(state.heardInbox)) state.heardInbox = [];
@@ -2280,6 +2388,7 @@
         raw: p.raw,
         context: p.context || '',
         category: p.category || 'auto',
+        source: p.source || '',
         createdAt: now + idx,
       };
       state.heardInbox.unshift(item);
@@ -2288,6 +2397,7 @@
 
     if (rawInp) rawInp.value = '';
     if (ctxInp) ctxInp.value = '';
+    populateSourceSuggestions();
     saveState();
     updateHeardBadges();
     renderHeardModal();
@@ -2318,6 +2428,7 @@
         apiKey: aiCfg.apiKey,
         model: aiCfg.model,
         existingWords: state.words,
+        availableCategories: allCategories().map(c => c.id),
       });
 
       heardState.results = decoded.map(group => ({
@@ -2377,6 +2488,7 @@
 
     processedInboxIds.forEach(id => removeHeardInboxItem(id, { silent: true }));
     heardState.results = [];
+    populateSourceSuggestions();
     saveState();
     syncHeaderToggles();
     renderHeardModal();
@@ -2405,7 +2517,7 @@
         document.execCommand('copy');
         ta.remove();
       }
-      showToast(`Copied ${items.length} heard word${items.length === 1 ? '' : 's'} to clipboard!`);
+      showToast(`Copied ${items.length} word${items.length === 1 ? '' : 's'} to clipboard!`);
     } catch {
       showToast('Could not copy automatically — select text manually.');
     }
@@ -2440,7 +2552,8 @@
           <div class="heard-group">
             <div class="heard-group-head">
               <div>
-                Heard: <span class="heard-group-heard">${escapeHtml(group.heard)}</span>
+                Captured: <span class="heard-group-heard">${escapeHtml(group.heard)}</span>
+                ${group.source ? `<span> · ${escapeHtml(group.source)}</span>` : ''}
                 ${group.context ? `<span> · ${escapeHtml(group.context)}</span>` : ''}
               </div>
               <span>${group.ambiguous ? 'Pick the right match(es)' : 'Review & confirm'}</span>
@@ -2459,7 +2572,8 @@
                   <div class="heard-cand-en">${escapeHtml(c.english)}</div>
                   ${c.why ? `<div class="heard-cand-why">${escapeHtml(c.why)}</div>` : ''}
                   <div class="heard-cand-badges">
-                    <span class="cat-pill ${catPillClass(c.category)}">${escapeHtml(c.category)}</span>
+                    <span class="cat-pill ${catPillClass(c.category)}">${escapeHtml(categoryMeta(c.category).label)}</span>
+                    ${c.source && c.source !== c.category ? `<span class="info-chip">${escapeHtml(c.source)}</span>` : ''}
                     ${c.root ? `<span class="info-chip">שֹׁרֶשׁ: <strong dir="rtl">${escapeHtml(c.root)}</strong></span>` : ''}
                     ${c.pos ? `<span class="info-chip">${escapeHtml(c.pos)}</span>` : ''}
                     ${c.duplicateOf ? `<span class="heard-dup-badge" title="Matches existing entry: ${escapeHtml(c.duplicateOf.hebrew)} (${escapeHtml(c.duplicateOf.english)})">Already in Library</span>` : ''}
@@ -2531,15 +2645,16 @@
 
     if (inboxList) {
       if (!inbox.length) {
-        inboxList.innerHTML = `<div class="heard-empty">Your Heard Words Inbox is empty. Jot down any word you hear above — it works offline and syncs across your devices.</div>`;
+        inboxList.innerHTML = `<div class="heard-empty">Your Word Inbox is empty. Jot down any word you hear or read in a book above — it works offline and syncs across your devices.</div>`;
       } else {
         inboxList.innerHTML = inbox.map(it => `
           <div class="heard-inbox-item" data-id="${escapeHtml(it.id)}">
             <div class="heard-item-main">
               <div class="heard-item-word">${escapeHtml(it.raw)}</div>
               <div class="heard-item-meta">
+                ${it.category && it.category !== 'auto' ? `<span class="cat-pill ${catPillClass(it.category)}">${escapeHtml(categoryMeta(it.category).label)}</span>` : ''}
+                ${it.source ? `<span class="info-chip">${escapeHtml(it.source)}</span>` : ''}
                 ${it.context ? `<span>${escapeHtml(it.context)}</span>` : ''}
-                ${it.category && it.category !== 'auto' ? `<span class="cat-pill ${catPillClass(it.category)}">${escapeHtml(it.category)}</span>` : ''}
               </div>
             </div>
             <div class="heard-item-actions">
@@ -2562,7 +2677,8 @@
               inboxId: item.id,
               hebrew: isHebrew ? item.raw : '',
               transliteration: isHebrew ? '' : item.raw,
-              note: item.context ? `Heard in context: ${item.context}` : '',
+              source: item.source || '',
+              note: item.context ? `Context: ${item.context}` : '',
               category: item.category && item.category !== 'auto' ? item.category : 'General',
             });
           });
@@ -2703,6 +2819,79 @@
     });
     document.getElementById('wordForm').addEventListener('submit', saveWordForm);
 
+    // Inline "+ New Category…" creator for both Add Word and Word Inbox modals
+    const wireInlineCategoryCreator = ({ selectId, rowId, inputId, addBtnId, cancelBtnId, fallbackValue }) => {
+      const sel = document.getElementById(selectId);
+      const row = document.getElementById(rowId);
+      const inp = document.getElementById(inputId);
+      const addBtn = document.getElementById(addBtnId);
+      const cancelBtn = document.getElementById(cancelBtnId);
+      if (!sel || !row || !inp || !addBtn || !cancelBtn) return;
+
+      let prevVal = sel.value || fallbackValue;
+
+      const closeInline = (restorePrev = true) => {
+        row.classList.add('hidden');
+        inp.value = '';
+        if (restorePrev && sel.value === '__new__') {
+          sel.value = [...sel.options].some(o => o.value === prevVal) ? prevVal : fallbackValue;
+        }
+      };
+
+      const commitNew = () => {
+        const createdId = addCustomCategory(inp.value);
+        if (!createdId) {
+          showToast('Enter a category name.');
+          inp.focus();
+          return;
+        }
+        sel.value = createdId;
+        prevVal = createdId;
+        closeInline(false);
+      };
+
+      sel.addEventListener('change', () => {
+        if (sel.value === '__new__') {
+          row.classList.remove('hidden');
+          setTimeout(() => inp.focus(), 20);
+        } else {
+          prevVal = sel.value;
+          row.classList.add('hidden');
+        }
+      });
+
+      addBtn.addEventListener('click', commitNew);
+      cancelBtn.addEventListener('click', () => closeInline(true));
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitNew();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeInline(true);
+        }
+      });
+    };
+
+    wireInlineCategoryCreator({
+      selectId: 'wfCategory',
+      rowId: 'wfNewCatRow',
+      inputId: 'wfNewCatInput',
+      addBtnId: 'wfNewCatAddBtn',
+      cancelBtnId: 'wfNewCatCancelBtn',
+      fallbackValue: 'Work & Tech',
+    });
+
+    wireInlineCategoryCreator({
+      selectId: 'heardCategorySelect',
+      rowId: 'heardNewCatRow',
+      inputId: 'heardNewCatInput',
+      addBtnId: 'heardNewCatAddBtn',
+      cancelBtnId: 'heardNewCatCancelBtn',
+      fallbackValue: 'auto',
+    });
+
     // Modal (Heard Words Inbox & AI Decode)
     const closeHeardBtn = document.getElementById('closeHeardModalBtn');
     if (closeHeardBtn) closeHeardBtn.addEventListener('click', closeHeardModal);
@@ -2718,7 +2907,7 @@
         e.preventDefault();
         const created = saveFormToHeardInbox();
         if (created.length) {
-          showToast(`Saved ${created.length} word${created.length === 1 ? '' : 's'} to Heard Inbox!`);
+          showToast(`Saved ${created.length} word${created.length === 1 ? '' : 's'} to Word Inbox!`);
         }
       });
     }
@@ -2741,7 +2930,7 @@
         const created = rawText ? saveFormToHeardInbox() : [];
         const targets = created.length ? created : (state.heardInbox || []).slice(0, 12);
         if (!targets.length) {
-          showToast('Type a word you heard first.');
+          showToast('Type a word you heard or read first.');
           return;
         }
         await runHeardAiDecode(targets);
@@ -2762,7 +2951,7 @@
       heardClearAllBtn.addEventListener('click', () => {
         const inbox = state.heardInbox || [];
         if (!inbox.length) return;
-        if (!confirm(`Clear all ${inbox.length} word${inbox.length === 1 ? '' : 's'} from your Heard Inbox?`)) return;
+        if (!confirm(`Clear all ${inbox.length} word${inbox.length === 1 ? '' : 's'} from your Word Inbox?`)) return;
         if (!Array.isArray(state.deletedHeardIds)) state.deletedHeardIds = [];
         inbox.forEach(it => {
           if (!state.deletedHeardIds.includes(it.id)) state.deletedHeardIds.push(it.id);
@@ -2772,7 +2961,7 @@
         saveState();
         updateHeardBadges();
         renderHeardModal();
-        showToast('Cleared Heard Inbox.');
+        showToast('Cleared Word Inbox.');
       });
     }
     const heardAddSelectedBtn = document.getElementById('heardAddSelectedBtn');

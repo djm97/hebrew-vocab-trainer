@@ -13,11 +13,11 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png" />
   <title>שָׁלֹשׁ בַּיּוֹם — Daily Hebrew Vocab Trainer</title>
-  <meta name="description" content="Learn 3 Hebrew words a day from your personal Parashah, Sifsei Chaim, and Work vocabulary with spaced repetition." />
+  <meta name="description" content="Learn 3 Hebrew words a day from your personal Parashah, Sefarim, and Work vocabulary with spaced repetition." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700&family=Heebo:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=6" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
   <div class="app-shell">
@@ -76,7 +76,7 @@
             <div class="hero-eyebrow" id="todayDateLabel">Loading date…</div>
             <h1 class="hero-title" id="heroTitle">Ready for today’s 3 words?</h1>
             <p class="hero-subtitle" id="heroSubtitle">
-              Short daily practice with spaced repetition so words stick from Parashah, Sifsei Chaim, and work.
+              Short daily practice with spaced repetition so words stick from Parashah, Sefarim, and work.
             </p>
             <div class="hero-actions">
               <button class="btn btn-primary btn-lg" id="startDailyBtn" type="button">
@@ -89,7 +89,7 @@
                 Quiz Mode
               </button>
               <button class="btn btn-ghost btn-lg" id="openHeardTodayBtn" type="button">
-                + Heard Word
+                + Capture Word
               </button>
               <button class="btn btn-ghost btn-lg hidden" id="learnMoreBtn" type="button">
                 + Learn 3 More
@@ -209,7 +209,7 @@
             <p class="page-sub" id="libraryCountSub">All words imported from your Google Doc plus your custom additions.</p>
           </div>
           <div class="library-header-actions">
-            <button class="btn btn-secondary" id="openHeardLibBtn" type="button">Heard Inbox</button>
+            <button class="btn btn-secondary" id="openHeardLibBtn" type="button">Word Inbox</button>
             <button class="btn btn-primary" id="addWordBtn" type="button">+ Add Word</button>
           </div>
         </div>
@@ -535,12 +535,17 @@
 
         <div class="form-row three-col">
           <div class="form-field">
-            <label for="wfCategory">Category *</label>
+            <label for="wfCategory">Collection *</label>
             <select id="wfCategory" class="select-input" required></select>
+            <div class="inline-new-cat hidden" id="wfNewCatRow">
+              <input type="text" id="wfNewCatInput" class="text-input" placeholder="e.g. Halacha Sefer" autocomplete="off" />
+              <button type="button" class="btn btn-sm btn-primary" id="wfNewCatAddBtn">Add</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="wfNewCatCancelBtn" aria-label="Cancel">×</button>
+            </div>
           </div>
           <div class="form-field">
-            <label for="wfSource">Source / Parashah</label>
-            <input type="text" id="wfSource" class="text-input" placeholder="e.g. Vayetze" />
+            <label for="wfSource">Source / Book</label>
+            <input type="text" id="wfSource" class="text-input" list="sourceSuggestions" placeholder="e.g. Halacha Sefer, Vayetze" />
           </div>
           <div class="form-field">
             <label for="wfRoot">Root (שֹׁרֶשׁ)</label>
@@ -584,46 +589,63 @@
     </div>
   </div>
 
-  <!-- Heard Words Inbox & AI Decode Modal -->
+  <!-- Word Inbox (Heard & Read) & AI Decode Modal -->
   <div class="modal-backdrop hidden" id="heardModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="heardModalTitle">
     <div class="modal modal-wide">
       <div class="modal-header">
         <div>
-          <h2 class="modal-title" id="heardModalTitle">Heard Words Inbox</h2>
-          <p class="setting-desc" style="margin: 2px 0 0;">Jot down words you hear (even offline), then decode with AI or copy your list.</p>
+          <h2 class="modal-title" id="heardModalTitle">Word Inbox (Heard &amp; Read)</h2>
+          <p class="setting-desc" style="margin: 2px 0 0;">Jot down Hebrew words from a book/sefer or phonetic words you hear — decode with AI or copy your list.</p>
         </div>
         <button class="icon-btn" id="closeHeardModalBtn" type="button" aria-label="Close">×</button>
       </div>
 
       <form id="heardCaptureForm" class="modal-form">
         <div class="form-field">
-          <label for="heardRawInput">Word(s) you heard *</label>
+          <label for="heardRawInput">Word(s) you heard or read *</label>
           <textarea
             id="heardRawInput"
             class="text-input heard-textarea"
             rows="2"
-            placeholder="e.g. sochel — or paste one per line (mitlamtim, lehaftiach…)"
+            placeholder="e.g. sochel, מִסְמָךְ — or paste one per line"
             autocomplete="off"
           ></textarea>
         </div>
 
         <div class="form-row two-col">
           <div class="form-field">
-            <label for="heardContextInput">Context (optional — helps accuracy)</label>
-            <input
-              type="text"
-              id="heardContextInput"
-              class="text-input"
-              placeholder="e.g. snake, mobile dev meeting, Parashah"
-              autocomplete="off"
-            />
-          </div>
-          <div class="form-field">
             <label for="heardCategorySelect">Collection</label>
             <select id="heardCategorySelect" class="select-input">
               <option value="auto">Auto-detect</option>
             </select>
+            <div class="inline-new-cat hidden" id="heardNewCatRow">
+              <input type="text" id="heardNewCatInput" class="text-input" placeholder="e.g. Halacha Sefer" autocomplete="off" />
+              <button type="button" class="btn btn-sm btn-primary" id="heardNewCatAddBtn">Add</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="heardNewCatCancelBtn" aria-label="Cancel">×</button>
+            </div>
           </div>
+          <div class="form-field">
+            <label for="heardSourceInput">Source / Book (optional)</label>
+            <input
+              type="text"
+              id="heardSourceInput"
+              class="text-input"
+              list="sourceSuggestions"
+              placeholder="e.g. Halacha Sefer, Sifsei Chaim, Work Meeting"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="heardContextInput">Context / clue (optional — helps AI pick the right meaning)</label>
+          <input
+            type="text"
+            id="heardContextInput"
+            class="text-input"
+            placeholder="e.g. snake, halachic ruling, mobile dev meeting"
+            autocomplete="off"
+          />
         </div>
 
         <div class="settings-btn-row">
@@ -659,13 +681,16 @@
     </div>
   </div>
 
+  <!-- Autocomplete suggestions for Source / Book -->
+  <datalist id="sourceSuggestions"></datalist>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="vocab-data.js?v=7"></script>
+  <script src="vocab-data.js?v=8"></script>
   <script src="hebrew-match.js?v=4"></script>
-  <script src="ai-decode.js?v=6"></script>
-  <script src="sync.js?v=6"></script>
-  <script src="app.js?v=6"></script>
+  <script src="ai-decode.js?v=7"></script>
+  <script src="sync.js?v=7"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

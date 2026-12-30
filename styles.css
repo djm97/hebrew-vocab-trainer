@@ -623,6 +623,7 @@ button, input, select {
 .cat-work { background: var(--accent-soft); color: var(--accent); }
 .cat-general { background: var(--sage-soft); color: var(--sage); }
 .cat-song { background: var(--amber-soft); color: var(--amber); }
+.cat-custom { background: var(--primary-soft); color: var(--primary); }
 
 .status-badge {
   font-size: 11px;
@@ -1931,6 +1932,19 @@ kbd {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.inline-new-cat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.inline-new-cat .text-input {
+  flex: 1;
+  padding: 7px 10px;
+  font-size: 13px;
 }
 
 /* Heard Words Inbox & AI Preview */

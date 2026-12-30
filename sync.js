@@ -69,6 +69,7 @@
       srs: state.srs || {},
       srsWrite: state.srsWrite || {},
       deletedIds: state.deletedIds || [],
+      customCategories: state.customCategories || [],
       heardInbox: state.heardInbox || [],
       deletedHeardIds: state.deletedHeardIds || [],
       settings: state.settings || {},
@@ -215,12 +216,17 @@
       seen.add(def.id);
     }
 
-    // Migrate legacy 'General & Song' category if present on synced older records
+    // Migrate legacy categories ('General & Song' -> General/Song, 'Sifsei Chaim' -> Sefarim)
     for (const w of mergedWords) {
       if (w.category === 'General & Song') {
         const def = defaultById.get(w.id);
         w.category = def ? def.category : 'General';
         if (def && w.source === 'Song / Context') w.source = def.source;
+      } else if (w.category === 'Sifsei Chaim') {
+        const def = defaultById.get(w.id);
+        w.category = 'Sefarim';
+        if (def && w.source === 'Ashrei (Mincha)') w.source = def.source;
+        else if (!w.source || w.source === 'Ashrei (Mincha)') w.source = 'Sifsei Chaim';
       }
     }
 
@@ -354,8 +360,19 @@
       ...(useRemoteSettings ? local.ui : remote.ui),
       ...(useRemoteSettings ? remote.ui : local.ui),
     };
+    if (mergedUi.selectedCategory === 'General & Song') mergedUi.selectedCategory = 'all';
+    if (mergedUi.selectedCategory === 'Sifsei Chaim') mergedUi.selectedCategory = 'Sefarim';
 
-    // 7. Heard Words Inbox: union by ID, respecting deletedHeardIds tombstones
+    // 7. Custom Categories: union by id
+    const customCatMap = new Map();
+    for (const c of [...(Array.isArray(remote.customCategories) ? remote.customCategories : []), ...(Array.isArray(local.customCategories) ? local.customCategories : [])]) {
+      if (c && c.id && c.label && c.id !== 'General & Song' && c.id !== 'Sifsei Chaim') {
+        customCatMap.set(c.id, { ...c });
+      }
+    }
+    const mergedCustomCategories = [...customCatMap.values()];
+
+    // 8. Heard Words Inbox: union by ID, respecting deletedHeardIds tombstones
     const deletedHeardSet = new Set([
       ...(Array.isArray(local.deletedHeardIds) ? local.deletedHeardIds : []),
       ...(Array.isArray(remote.deletedHeardIds) ? remote.deletedHeardIds : []),
@@ -365,7 +382,13 @@
       if (!item || !item.id || deletedHeardSet.has(item.id)) continue;
       const existing = heardById.get(item.id);
       if (!existing || (item.createdAt || 0) >= (existing.createdAt || 0)) {
-        heardById.set(item.id, { ...item });
+        const copy = { ...item };
+        if (copy.category === 'General & Song') copy.category = 'General';
+        if (copy.category === 'Sifsei Chaim') {
+          copy.category = 'Sefarim';
+          if (!copy.source) copy.source = 'Sifsei Chaim';
+        }
+        heardById.set(item.id, copy);
       }
     }
     const mergedHeardInbox = [...heardById.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -376,6 +399,7 @@
       srs: mergedSrs,
       srsWrite: mergedSrsWrite,
       deletedIds: [...deletedSet],
+      customCategories: mergedCustomCategories,
       heardInbox: mergedHeardInbox,
       deletedHeardIds: [...deletedHeardSet],
       settings: mergedSettings,
