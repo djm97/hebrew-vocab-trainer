@@ -1347,6 +1347,110 @@ button, input, select {
   line-height: 1.2;
 }
 
+.write-diff-strip.is-ltr {
+  font-family: var(--font-sans, 'Plus Jakarta Sans', system-ui, sans-serif);
+  font-size: 21px;
+  letter-spacing: 0.02em;
+  direction: ltr;
+}
+
+.pronounce-prompt-he {
+  font-family: var(--font-he-display);
+  font-size: clamp(36px, 7vw, 52px);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text);
+  unicode-bidi: isolate;
+}
+
+.pronounce-meaning-cue {
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pronounce-input {
+  width: 100%;
+  font-family: inherit;
+  font-size: clamp(22px, 5vw, 28px);
+  font-weight: 700;
+  text-align: center;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pronounce-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px var(--primary-soft);
+  background: var(--surface);
+}
+
+.pronounce-input::placeholder {
+  color: var(--text-soft);
+  font-weight: 500;
+  font-size: 17px;
+}
+
+.pronounce-letter-mask {
+  margin-top: 12px;
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--primary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 16px;
+}
+
+.speak-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.speak-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--primary);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.speak-btn:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+
+.speak-btn.is-speaking {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.speak-btn-sm {
+  font-size: 12.5px;
+  padding: 5px 11px;
+}
+
 .diff-ch {
   display: inline-block;
   padding: 1px 4px;

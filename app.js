@@ -121,6 +121,7 @@
       words: JSON.parse(JSON.stringify(window.INITIAL_VOCAB || [])),
       srs: {}, // HE->EN (reading): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       srsWrite: {}, // EN->HE (writing Hebrew): wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
+      srsPronounce: {}, // Unpointed HE -> phonetic pronunciation: wordId -> { reps, interval, ease, due, lapses, lastReviewed, introducedOn }
       deletedIds: [],
       customCategories: [], // [{ id, label, he, color }]
       heardInbox: [], // [{ id, raw, context, category, source, createdAt }]
@@ -215,6 +216,7 @@
       daily: { ...base.daily, ...(parsed.daily || {}) },
       srs: parsed.srs || {},
       srsWrite: parsed.srsWrite || {},
+      srsPronounce: parsed.srsPronounce || {},
       activity: parsed.activity || {},
       deletedIds: [...deletedSet],
       customCategories,
@@ -521,10 +523,15 @@
     }
   }
 
-  // ---------- SM-2 Spaced Repetition Engine (Dual-Direction: read + write) ----------
+  // ---------- SM-2 Spaced Repetition Engine (3-Skill: read + pronounce + write) ----------
+  function hasPronunciation(word) {
+    return !!(word && word.transliteration && String(word.transliteration).trim());
+  }
+
   function getSrs(wordId, dir = 'read') {
-    const map = dir === 'write' ? (state.srsWrite || {}) : (state.srs || {});
-    return map[wordId] || null;
+    if (dir === 'write') return (state.srsWrite || {})[wordId] || null;
+    if (dir === 'pronounce') return (state.srsPronounce || {})[wordId] || null;
+    return (state.srs || {})[wordId] || null;
   }
 
   function dirStatus(wordId, dir = 'read') {
@@ -537,24 +544,23 @@
   }
 
   function wordStatus(wordId) {
+    const wObj = wordById(wordId);
     const r = dirStatus(wordId, 'read');
     const w = dirStatus(wordId, 'write');
-    if (r === 'new' && w === 'new') return 'new';
-    if (r === 'mastered' && w === 'mastered') return 'mastered';
-    if (r === 'due' || w === 'due') return 'due';
+    const p = hasPronunciation(wObj) ? dirStatus(wordId, 'pronounce') : null;
+    if (r === 'new' && w === 'new' && (!p || p === 'new')) return 'new';
+    if (r === 'mastered' && w === 'mastered' && (!p || p === 'mastered')) return 'mastered';
+    if (r === 'due' || w === 'due' || p === 'due') return 'due';
     return 'learning';
   }
 
   function isDue(wordId, dir = 'any') {
-    if (dir === 'read') {
-      const rec = getSrs(wordId, 'read');
+    if (dir === 'read' || dir === 'write' || dir === 'pronounce') {
+      if (dir === 'pronounce' && !hasPronunciation(wordById(wordId))) return false;
+      const rec = getSrs(wordId, dir);
       return !!(rec && rec.lastReviewed && rec.due <= Date.now());
     }
-    if (dir === 'write') {
-      const rec = getSrs(wordId, 'write');
-      return !!(rec && rec.lastReviewed && rec.due <= Date.now());
-    }
-    return isDue(wordId, 'read') || isDue(wordId, 'write');
+    return isDue(wordId, 'read') || isDue(wordId, 'write') || isDue(wordId, 'pronounce');
   }
 
   /**
@@ -630,15 +636,14 @@
 
   function formatWordInterval(wordId, dir = 'any') {
     let rec = null;
-    if (dir === 'read' || dir === 'write') {
+    if (dir === 'read' || dir === 'write' || dir === 'pronounce') {
       rec = getSrs(wordId, dir);
     } else {
-      const r = getSrs(wordId, 'read');
-      const w = getSrs(wordId, 'write');
-      if (r && r.lastReviewed && w && w.lastReviewed) {
-        rec = r.due <= w.due ? r : w;
-      } else {
-        rec = (r && r.lastReviewed) ? r : ((w && w.lastReviewed) ? w : null);
+      const candidates = ['read', 'pronounce', 'write']
+        .map(d => getSrs(wordId, d))
+        .filter(r => r && r.lastReviewed);
+      if (candidates.length) {
+        rec = candidates.reduce((best, cur) => (cur.due < best.due ? cur : best));
       }
     }
     if (!rec || !rec.lastReviewed) return '';
@@ -659,11 +664,17 @@
 
   function applyRating(wordId, rating, dir = 'read') {
     if (!state.srsWrite) state.srsWrite = {};
-    const wasOverallNew = dirStatus(wordId, 'read') === 'new' && dirStatus(wordId, 'write') === 'new';
+    if (!state.srsPronounce) state.srsPronounce = {};
+    const wasOverallNew =
+      dirStatus(wordId, 'read') === 'new' &&
+      dirStatus(wordId, 'write') === 'new' &&
+      dirStatus(wordId, 'pronounce') === 'new';
     const existing = getSrs(wordId, dir);
     const next = computeNextSrs(existing, rating);
     if (dir === 'write') {
       state.srsWrite[wordId] = next;
+    } else if (dir === 'pronounce') {
+      state.srsPronounce[wordId] = next;
     } else {
       state.srs[wordId] = next;
     }
@@ -807,6 +818,9 @@
       if (isDue(w.id, 'read')) {
         items.push({ id: w.id, kind: 'review', cardMode: 'flashcard', dir: 'read', fcDir: 'he-en', due: getSrs(w.id, 'read')?.due || 0 });
       }
+      if (isDue(w.id, 'pronounce')) {
+        items.push({ id: w.id, kind: 'review', cardMode: 'pronounce', dir: 'pronounce', due: getSrs(w.id, 'pronounce')?.due || 0 });
+      }
       if (isDue(w.id, 'write')) {
         items.push({ id: w.id, kind: 'review', cardMode: 'write', dir: 'write', due: getSrs(w.id, 'write')?.due || 0 });
       }
@@ -818,24 +832,35 @@
     return filteredWordsByCategory(catId)
       .filter(w => isDue(w.id, dir))
       .sort((a, b) => {
-        const aDue = Math.min(getSrs(a.id, 'read')?.due || Infinity, getSrs(a.id, 'write')?.due || Infinity);
-        const bDue = Math.min(getSrs(b.id, 'read')?.due || Infinity, getSrs(b.id, 'write')?.due || Infinity);
+        const aDue = Math.min(
+          getSrs(a.id, 'read')?.due || Infinity,
+          getSrs(a.id, 'pronounce')?.due || Infinity,
+          getSrs(a.id, 'write')?.due || Infinity
+        );
+        const bDue = Math.min(
+          getSrs(b.id, 'read')?.due || Infinity,
+          getSrs(b.id, 'pronounce')?.due || Infinity,
+          getSrs(b.id, 'write')?.due || Infinity
+        );
         return aDue - bDue;
       });
   }
 
   function buildDualItemsForWords(wordList, kind = 'new') {
-    // First learn/review HE→EN (reading), then reinforce EN→HE by writing Hebrew!
+    // Full 3-skill cycle: 1) Read (HE→EN), 2) Pronounce (unpointed HE → vowels), 3) Write (EN→HE)
     const readItems = wordList.map(w => ({ id: w.id, kind, cardMode: 'flashcard', dir: 'read', fcDir: 'he-en' }));
+    const pronounceItems = wordList
+      .filter(hasPronunciation)
+      .map(w => ({ id: w.id, kind, cardMode: 'pronounce', dir: 'pronounce' }));
     const writeItems = wordList.map(w => ({ id: w.id, kind, cardMode: 'write', dir: 'write' }));
-    return [...readItems, ...writeItems];
+    return [...readItems, ...pronounceItems, ...writeItems];
   }
 
   // ---------- Active Study Session ----------
   let session = {
     active: false,
-    mode: 'daily', // 'daily' | 'flashcard' | 'write' | 'quiz'
-    queue: [], // [{ id, kind: 'new' | 'review' | 'requeue', cardMode?: 'flashcard'|'write'|'quiz', dir?: 'read'|'write', fcDir?: 'he-en'|'en-he' }]
+    mode: 'daily', // 'daily' | 'flashcard' | 'pronounce' | 'write' | 'quiz'
+    queue: [], // [{ id, kind: 'new' | 'review' | 'requeue', cardMode?: 'flashcard'|'pronounce'|'write'|'quiz', dir?: 'read'|'pronounce'|'write', fcDir?: 'he-en'|'en-he' }]
     initialTotal: 0,
     completedCount: 0,
     correctCount: 0,
@@ -847,6 +872,7 @@
     fcDir: 'he-en',
     quizState: null, // { direction, options, selectedId, answered, wasCorrect }
     writeState: null, // { input, checked, result, letterHints, showRoot, revealedBlank }
+    pronounceState: null, // { input, checked, result, letterHints, showVowels, showMeaning, revealedBlank }
     startedAt: 0,
   };
 
@@ -859,6 +885,7 @@
   function activeItemDir(item) {
     const mode = activeCardMode(item);
     if (mode === 'write') return 'write';
+    if (mode === 'pronounce') return 'pronounce';
     if (mode === 'flashcard') return session.fcDir === 'en-he' ? 'write' : 'read';
     if (mode === 'quiz') return session.quizState?.direction === 'en-he' ? 'write' : 'read';
     return item?.dir || 'read';
@@ -887,7 +914,41 @@
       saveState();
       items = mode === 'daily'
         ? buildDualItemsForWords(picked, 'new')
-        : picked.map(w => ({ id: w.id, kind: 'new', cardMode: mode, dir: mode === 'write' ? 'write' : 'read' }));
+        : picked.map(w => ({
+            id: w.id,
+            kind: 'new',
+            cardMode: mode,
+            dir: mode === 'write' ? 'write' : mode === 'pronounce' ? 'pronounce' : 'read',
+          }));
+    } else if (mode === 'pronounce') {
+      const cat = state.ui.selectedCategory;
+      const todayList = ensureDailyQueue().filter(hasPronunciation);
+      const duePronounce = getDueWords(cat, 'pronounce');
+      const todayNeedsPronounce = todayList.filter(w => dirStatus(w.id, 'pronounce') === 'new');
+      const learnedNeedsPronounce = filteredWordsByCategory(cat).filter(
+        w => hasPronunciation(w) &&
+          (dirStatus(w.id, 'read') !== 'new' || dirStatus(w.id, 'write') !== 'new') &&
+          dirStatus(w.id, 'pronounce') === 'new' &&
+          !todayNeedsPronounce.some(t => t.id === w.id)
+      );
+
+      const seen = new Set();
+      const pushUnique = (w, kind) => {
+        if (!hasPronunciation(w) || seen.has(w.id)) return;
+        seen.add(w.id);
+        items.push({ id: w.id, kind, cardMode: 'pronounce', dir: 'pronounce' });
+      };
+
+      duePronounce.forEach(w => pushUnique(w, 'review'));
+      todayNeedsPronounce.forEach(w => pushUnique(w, 'new'));
+      const batchCap = Math.max(6, state.settings.dailyGoal * 2);
+      for (const w of learnedNeedsPronounce) {
+        if (items.length >= batchCap) break;
+        pushUnique(w, 'new');
+      }
+      if (!items.length && todayList.length) {
+        todayList.forEach(w => pushUnique(w, 'review'));
+      }
     } else if (mode === 'write') {
       const cat = state.ui.selectedCategory;
       const todayList = ensureDailyQueue();
@@ -918,20 +979,27 @@
     } else if (mode === 'daily') {
       const todayList = ensureDailyQueue();
       const unlearnedRead = todayList.filter(w => dirStatus(w.id, 'read') === 'new');
+      const needsPronounceToday = todayList.filter(w => hasPronunciation(w) && dirStatus(w.id, 'pronounce') === 'new');
       const needsWriteToday = todayList.filter(w => dirStatus(w.id, 'write') === 'new');
       const dueItems = getDueItems();
 
       const newReadIds = new Set(unlearnedRead.map(w => w.id));
+      const newPronounceIds = new Set(needsPronounceToday.map(w => w.id));
       const newWriteIds = new Set(needsWriteToday.map(w => w.id));
 
-      // 1. New words HE->EN (learn), then EN->HE Write (produce)
+      // 1. Read (HE->EN), 2. Pronounce (unpointed HE -> phonetic), 3. Write (EN->HE), 4. Due reviews
       items = [
         ...unlearnedRead.map(w => ({ id: w.id, kind: 'new', cardMode: 'flashcard', dir: 'read', fcDir: 'he-en' })),
+        ...needsPronounceToday.map(w => ({ id: w.id, kind: 'new', cardMode: 'pronounce', dir: 'pronounce' })),
         ...needsWriteToday.map(w => ({ id: w.id, kind: 'new', cardMode: 'write', dir: 'write' })),
-        ...dueItems.filter(it => !(it.dir === 'read' && newReadIds.has(it.id)) && !(it.dir === 'write' && newWriteIds.has(it.id))),
+        ...dueItems.filter(it =>
+          !(it.dir === 'read' && newReadIds.has(it.id)) &&
+          !(it.dir === 'pronounce' && newPronounceIds.has(it.id)) &&
+          !(it.dir === 'write' && newWriteIds.has(it.id))
+        ),
       ];
 
-      // If everything today is already done, let them practice today's words both ways!
+      // If everything today is already done, let them practice today's words across all 3 skills!
       if (!items.length && todayList.length) {
         items = buildDualItemsForWords(todayList, 'review');
       }
@@ -972,6 +1040,7 @@
       fcDir: 'he-en',
       quizState: null,
       writeState: null,
+      pronounceState: null,
       startedAt: Date.now(),
     };
 
@@ -990,6 +1059,7 @@
     session.showContextHint = false;
     session.quizState = null;
     session.writeState = null;
+    session.pronounceState = null;
 
     const item = currentSessionItem();
     if (!item) return;
@@ -1004,6 +1074,16 @@
         result: null,
         letterHints: 0,
         showRoot: false,
+        revealedBlank: false,
+      };
+    } else if (mode === 'pronounce') {
+      session.pronounceState = {
+        input: '',
+        checked: false,
+        result: null,
+        letterHints: 0,
+        showVowels: false,
+        showMeaning: false,
         revealedBlank: false,
       };
     } else {
@@ -1185,6 +1265,110 @@
     renderStudyView();
   }
 
+  function unpointedHebrewPrompt(word) {
+    const rawHe = String(word?.hebrew || '').trim();
+    if (!rawHe) return '';
+    // Always display unpointed modern Hebrew (ktiv male) so vowels are NOT given away!
+    if (window.HebrewMatch && typeof window.HebrewMatch.toKtivMale === 'function') {
+      return stripNiqqud(window.HebrewMatch.toKtivMale(rawHe));
+    }
+    return stripNiqqud(rawHe);
+  }
+
+  function renderSpeakButton(hebrewText, { small = false, label = 'Listen' } = {}) {
+    const pm = window.PronounceMatch;
+    if (!pm || !pm.isSpeechSupported() || !hebrewText) return '';
+    return `<button type="button" class="speak-btn ${small ? 'speak-btn-sm' : ''}" data-speak-he="${escapeHtml(hebrewText)}" title="Hear Hebrew pronunciation (S)">🔊 ${escapeHtml(label)}</button>`;
+  }
+
+  function bindSpeakButtons(root) {
+    const pm = window.PronounceMatch;
+    if (!root || !pm || !pm.isSpeechSupported()) return;
+    root.querySelectorAll('[data-speak-he]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const he = btn.dataset.speakHe || '';
+        if (!he) return;
+        const ok = pm.speakHebrew(he, {
+          primaryOnly: true,
+          onStart: () => btn.classList.add('is-speaking'),
+          onEnd: () => btn.classList.remove('is-speaking'),
+        });
+        if (!ok) showToast('Hebrew speech synthesis is unavailable in this browser.');
+      });
+    });
+  }
+
+  function handlePronounceSubmit(rawInput, { reveal = false } = {}) {
+    const item = currentSessionItem();
+    const word = item ? wordById(item.id) : null;
+    if (!item || !word || !session.pronounceState || session.pronounceState.checked) return;
+
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed && !reveal) {
+      showToast('Type how you pronounce this word, or tap Reveal Answer.');
+      const inp = document.getElementById('pronounceInput');
+      if (inp) inp.focus();
+      return;
+    }
+
+    const pm = window.PronounceMatch;
+    const result = pm
+      ? pm.checkPronunciationAnswer(trimmed, word)
+      : {
+          verdict: trimmed.toLowerCase() === String(word.transliteration || '').trim().toLowerCase() ? 'exact' : 'wrong',
+          isCorrect: trimmed.toLowerCase() === String(word.transliteration || '').trim().toLowerCase(),
+          preferredTarget: word.transliteration || '',
+          matchedTarget: word.transliteration || '',
+          userCleaned: trimmed.toLowerCase(),
+          userVowels: [],
+          targetVowels: [],
+          diff: [],
+          feedback: trimmed.toLowerCase() === String(word.transliteration || '').trim().toLowerCase()
+            ? 'Spot-on pronunciation!'
+            : 'Check the pronunciation below.',
+        };
+
+    session.pronounceState.input = trimmed;
+    session.pronounceState.checked = true;
+    session.pronounceState.revealedBlank = reveal && !trimmed;
+    session.pronounceState.result = reveal && !trimmed
+      ? { ...result, isCorrect: false, verdict: 'wrong', feedback: 'Study the niqqud & sound below — it will come back shortly.' }
+      : result;
+
+    renderStudyView();
+  }
+
+  function suggestedPronounceRating(ps) {
+    if (!ps || !ps.result || !ps.result.isCorrect) return 1;
+    if (ps.letterHints > 0 || ps.showVowels) return 2;
+    return 3;
+  }
+
+  function handlePronounceConfirm(rating) {
+    const item = currentSessionItem();
+    if (!item || !session.pronounceState?.checked) return;
+
+    const wasNew = dirStatus(item.id, 'pronounce') === 'new';
+    applyRating(item.id, rating, 'pronounce');
+
+    session.ratedCount += 1;
+    if (rating >= 3) session.correctCount += 1;
+
+    session.queue.shift();
+    if (rating === 1) {
+      const insertAt = Math.min(session.queue.length, 2);
+      session.queue.splice(insertAt, 0, { ...item, kind: 'requeue', cardMode: 'pronounce', dir: 'pronounce' });
+      showToast('Re-queued to pronounce again shortly.');
+    } else {
+      session.completedCount += 1;
+      if (wasNew) session.newDoneCount += 1;
+    }
+
+    prepareCurrentItem();
+    renderStudyView();
+  }
+
   // ---------- View Navigation ----------
   let activeView = 'today';
 
@@ -1244,35 +1428,39 @@
     const todayWords = ensureDailyQueue();
     const dueItems = getDueItems();
     const dueReadCount = dueItems.filter(i => i.dir === 'read').length;
+    const duePronounceCount = dueItems.filter(i => i.dir === 'pronounce').length;
     const dueWriteCount = dueItems.filter(i => i.dir === 'write').length;
     const goal = state.settings.dailyGoal;
     const cat = state.ui.selectedCategory;
 
     const doneTodayCount = state.daily.introducedIds.length;
     const unstartedToday = todayWords.filter(w => dirStatus(w.id, 'read') === 'new');
+    const needsPronounceToday = todayWords.filter(w => hasPronunciation(w) && dirStatus(w.id, 'pronounce') === 'new');
     const needsWriteToday = todayWords.filter(w => dirStatus(w.id, 'write') === 'new');
-    const goalMet = doneTodayCount >= goal && needsWriteToday.length === 0;
+    const goalMet = doneTodayCount >= goal && needsPronounceToday.length === 0 && needsWriteToday.length === 0;
 
     // Hero text
     document.getElementById('todayDateLabel').textContent = formatPrettyDate();
     if (goalMet && dueItems.length === 0) {
       document.getElementById('heroTitle').textContent = `Daily goal complete! ${doneTodayCount} words learned today.`;
-      document.getElementById('heroSubtitle').textContent = 'Both HE→EN reading and Hebrew writing are caught up. Learn another batch or practice writing anytime.';
+      document.getElementById('heroSubtitle').textContent = 'Reading, pronunciation, and Hebrew writing are all caught up. Learn another batch or drill anytime.';
     } else if (goalMet && dueItems.length > 0) {
       document.getElementById('heroTitle').textContent = `${doneTodayCount} new words done · ${dueItems.length} review${dueItems.length === 1 ? '' : 's'} due`;
-      document.getElementById('heroSubtitle').textContent = `${dueReadCount} reading + ${dueWriteCount} Hebrew writing review${dueItems.length === 1 ? '' : 's'} ready to lock in.`;
+      document.getElementById('heroSubtitle').textContent = `${dueReadCount} read · ${duePronounceCount} pronounce · ${dueWriteCount} write review${dueItems.length === 1 ? '' : 's'} ready.`;
     } else {
       const rem = Math.max(0, unstartedToday.length);
       document.getElementById('heroTitle').textContent =
         rem > 0
           ? `Ready for today’s ${rem} word${rem === 1 ? '' : 's'}?`
-          : needsWriteToday.length > 0
-            ? `${needsWriteToday.length} word${needsWriteToday.length === 1 ? '' : 's'} left to write in Hebrew`
-            : `Ready for your daily Hebrew practice?`;
+          : needsPronounceToday.length > 0
+            ? `${needsPronounceToday.length} word${needsPronounceToday.length === 1 ? '' : 's'} left to pronounce`
+            : needsWriteToday.length > 0
+              ? `${needsWriteToday.length} word${needsWriteToday.length === 1 ? '' : 's'} left to write in Hebrew`
+              : `Ready for your daily Hebrew practice?`;
       document.getElementById('heroSubtitle').textContent =
         dueItems.length > 0
-          ? `Practice HE→EN and write in Hebrew — plus ${dueItems.length} due review${dueItems.length === 1 ? '' : 's'} (${dueReadCount} read · ${dueWriteCount} write).`
-          : 'Daily dual-direction practice: learn Hebrew→English first, then write each word in Hebrew yourself.';
+          ? `Read, pronounce, and write in Hebrew — plus ${dueItems.length} due review${dueItems.length === 1 ? '' : 's'} (${dueReadCount} read · ${duePronounceCount} pronounce · ${dueWriteCount} write).`
+          : 'Daily 3-skill practice: read Hebrew→English, test pronunciation from unpointed text, then write it in Hebrew.';
     }
 
     // Ring
@@ -1282,23 +1470,33 @@
     document.getElementById('goalRingNum').textContent = `${doneTodayCount}/${goal}`;
     document.getElementById('goalMiniMeta').textContent =
       dueItems.length > 0
-        ? `${dueItems.length} due (${dueReadCount} read · ${dueWriteCount} write)`
+        ? `${dueItems.length} due (${dueReadCount}R · ${duePronounceCount}P · ${dueWriteCount}W)`
         : 'No reviews due';
 
     // CTA buttons
     const startBtn = document.getElementById('startDailyBtn');
     const learnMoreBtn = document.getElementById('learnMoreBtn');
     const newReadIds = new Set(unstartedToday.map(w => w.id));
+    const newPronounceIds = new Set(needsPronounceToday.map(w => w.id));
     const newWriteIds = new Set(needsWriteToday.map(w => w.id));
     const extraDueCount = dueItems.filter(
-      it => !(it.dir === 'read' && newReadIds.has(it.id)) && !(it.dir === 'write' && newWriteIds.has(it.id))
+      it =>
+        !(it.dir === 'read' && newReadIds.has(it.id)) &&
+        !(it.dir === 'pronounce' && newPronounceIds.has(it.id)) &&
+        !(it.dir === 'write' && newWriteIds.has(it.id))
     ).length;
-    const totalDailyCards = unstartedToday.length + needsWriteToday.length + extraDueCount;
+    const totalDailyCards = unstartedToday.length + needsPronounceToday.length + needsWriteToday.length + extraDueCount;
 
     if (totalDailyCards > 0) {
       startBtn.textContent = `Start Daily Session (${totalDailyCards})`;
     } else {
       startBtn.textContent = 'Practice Today’s Words';
+    }
+
+    const pronounceBtn = document.getElementById('startPronounceBtn');
+    if (pronounceBtn) {
+      const pronounceReadyCount = duePronounceCount + needsPronounceToday.length;
+      pronounceBtn.textContent = pronounceReadyCount > 0 ? `🔊 Pronounce (${pronounceReadyCount})` : '🔊 Pronounce';
     }
 
     const writeBtn = document.getElementById('startWriteBtn');
@@ -1354,15 +1552,23 @@
     } else {
       grid.innerHTML = todayWords.map(w => {
         const rSt = dirStatus(w.id, 'read');
+        const pSt = hasPronunciation(w) ? dirStatus(w.id, 'pronounce') : null;
         const wSt = dirStatus(w.id, 'write');
         const readDone = rSt !== 'new';
+        const pronounceDone = !pSt || pSt !== 'new';
         const writeDone = wSt !== 'new';
-        const bothDone = readDone && writeDone;
+        const allDone = readDone && pronounceDone && writeDone;
         const st = wordStatus(w.id);
-        const badgeText = bothDone ? 'Read & Written' : readDone ? 'Needs write' : st === 'new' ? 'New' : st;
-        const badgeCls = bothDone ? 'status-done' : readDone ? 'status-learning' : `status-${st}`;
+        const badgeText = allDone
+          ? 'All 3 Done'
+          : (readDone && !pronounceDone)
+            ? 'Needs pronounce'
+            : (readDone && !writeDone)
+              ? 'Needs write'
+              : st === 'new' ? 'New' : st;
+        const badgeCls = allDone ? 'status-done' : readDone ? 'status-learning' : `status-${st}`;
         return `
-          <div class="daily-word-card ${bothDone ? 'is-done' : ''}" data-id="${escapeHtml(w.id)}" role="button" tabindex="0">
+          <div class="daily-word-card ${allDone ? 'is-done' : ''}" data-id="${escapeHtml(w.id)}" role="button" tabindex="0">
             <div class="daily-card-top">
               <span class="cat-pill ${catPillClass(w.category)}">${escapeHtml(w.source || w.category)}</span>
               <span class="status-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
@@ -1371,6 +1577,7 @@
             ${state.settings.showTranslit && w.transliteration ? `<div class="daily-card-translit">${escapeHtml(w.transliteration)}</div>` : ''}
             <div class="daily-card-dirs">
               <span class="dir-pill st-${rSt}">${readDone ? '✓' : '○'} Read</span>
+              ${pSt ? `<span class="dir-pill st-${pSt}">${pronounceDone ? '✓' : '○'} Say</span>` : ''}
               <span class="dir-pill st-${wSt}">${writeDone ? '✓' : '○'} Write</span>
             </div>
             <div class="daily-card-en ${readDone ? '' : 'hidden-hint'}">
@@ -1407,19 +1614,21 @@
 
     // Stats Row
     const learnedCount = state.words.filter(w => wordStatus(w.id) !== 'new').length;
+    const pronouncedCount = state.words.filter(w => dirStatus(w.id, 'pronounce') !== 'new').length;
     const writtenCount = state.words.filter(w => dirStatus(w.id, 'write') !== 'new').length;
     const masteredCount = state.words.filter(w => wordStatus(w.id) === 'mastered').length;
     const allDueRead = state.words.filter(w => isDue(w.id, 'read')).length;
+    const allDuePronounce = state.words.filter(w => isDue(w.id, 'pronounce')).length;
     const allDueWrite = state.words.filter(w => isDue(w.id, 'write')).length;
-    const totalDueAll = allDueRead + allDueWrite;
+    const totalDueAll = allDueRead + allDuePronounce + allDueWrite;
     const streak = computeStreak();
 
     document.getElementById('statLearned').textContent = learnedCount;
-    document.getElementById('statLearnedFoot').textContent = `${writtenCount} written · of ${state.words.length}`;
+    document.getElementById('statLearnedFoot').textContent = `${pronouncedCount} pronounced · ${writtenCount} written · of ${state.words.length}`;
     document.getElementById('statMastered').textContent = masteredCount;
     document.getElementById('statDue').textContent = totalDueAll;
     document.getElementById('statDueFoot').textContent = totalDueAll
-      ? `${allDueRead} read · ${allDueWrite} write`
+      ? `${allDueRead} read · ${allDuePronounce} say · ${allDueWrite} write`
       : 'all caught up';
     document.getElementById('statStreakFoot').textContent =
       streak > 0 ? `${streak}-day streak active` : 'Start your streak today';
@@ -1526,6 +1735,7 @@
           </div>
           <div class="complete-actions">
             ${moreNew ? `<button class="btn btn-primary btn-lg" id="compMoreBtn" type="button">+ Learn ${state.settings.dailyGoal} More</button>` : ''}
+            <button class="btn btn-secondary btn-lg" id="compPronounceBtn" type="button">🔊 Pronounce Today’s Words</button>
             <button class="btn btn-secondary btn-lg" id="compWriteBtn" type="button">✎ Write Today’s Words</button>
             <button class="btn btn-secondary btn-lg" id="compQuizBtn" type="button">Quiz Today’s Words</button>
             <button class="btn btn-ghost btn-lg" id="compHomeBtn" type="button">Back to Today</button>
@@ -1533,6 +1743,17 @@
         </div>
       `;
       document.getElementById('compHomeBtn').addEventListener('click', () => switchView('today'));
+      document.getElementById('compPronounceBtn').addEventListener('click', () => {
+        const words = ensureDailyQueue().filter(hasPronunciation);
+        if (!words.length) {
+          showToast('No words with transliteration in today’s queue.');
+          return;
+        }
+        startSession({
+          mode: 'pronounce',
+          customItems: words.map(w => ({ id: w.id, kind: 'review', cardMode: 'pronounce', dir: 'pronounce' })),
+        });
+      });
       document.getElementById('compWriteBtn').addEventListener('click', () => {
         const words = ensureDailyQueue();
         startSession({
@@ -1573,10 +1794,18 @@
         <span><kbd>N</kbd> Niqqud</span>
         <span><kbd>T</kbd> Translit</span>
       `;
+    } else if (curMode === 'pronounce') {
+      renderPronounceCard(stage, word, item);
+      shortcuts.innerHTML = `
+        <span><kbd>Enter</kbd> Check / Next</span>
+        <span><kbd>S</kbd> Listen</span>
+        <span><kbd>2</kbd>–<kbd>4</kbd> Rate</span>
+      `;
     } else if (curMode === 'write') {
       renderWriteCard(stage, word, item);
       shortcuts.innerHTML = `
         <span><kbd>Enter</kbd> Check / Next</span>
+        <span><kbd>S</kbd> Listen</span>
         <span><kbd>N</kbd> Niqqud</span>
         <span><kbd>T</kbd> Translit</span>
       `;
@@ -1585,6 +1814,7 @@
       shortcuts.innerHTML = `
         <span><kbd>Space</kbd> Flip</span>
         <span><kbd>1</kbd>–<kbd>4</kbd> Rate</span>
+        <span><kbd>S</kbd> Listen</span>
         <span><kbd>H</kbd> Root hint</span>
         <span><kbd>N</kbd> Niqqud</span>
         <span><kbd>T</kbd> Translit</span>
@@ -1626,7 +1856,10 @@
               ${session.showContextHint && word.exampleEn ? `<div class="hint-reveal-box">${escapeHtml(word.exampleEn)}</div>` : ''}
             ` : `
               <hr class="fc-divider" />
-              <div class="fc-back-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+              <div class="speak-row">
+                <div class="fc-back-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+                ${renderSpeakButton(word.hebrew, { small: true })}
+              </div>
               ${word.transliteration ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>` : ''}
               <div class="fc-badges">
                 ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
@@ -1654,7 +1887,10 @@
               ${session.showContextHint && word.exampleHe ? `<div class="hint-reveal-box" dir="rtl">${escapeHtml(displayHe(word.exampleHe))}</div>` : ''}
             ` : `
               <hr class="fc-divider" />
-              <div class="fc-meaning">${escapeHtml(word.english)}</div>
+              <div class="speak-row">
+                <div class="fc-meaning">${escapeHtml(word.english)}</div>
+                ${renderSpeakButton(word.hebrew, { small: true })}
+              </div>
               <div class="fc-badges">
                 ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
                 ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
@@ -1701,9 +1937,10 @@
       `}
     `;
 
+    bindSpeakButtons(stage);
     const cardEl = document.getElementById('activeFlashcard');
     cardEl.addEventListener('click', e => {
-      if (e.target.closest('.hint-btn')) return;
+      if (e.target.closest('.hint-btn') || e.target.closest('.speak-btn')) return;
       if (!session.flipped) {
         session.flipped = true;
         renderStudyView();
@@ -1840,7 +2077,10 @@
           <div class="write-result-box">
             <span class="quiz-result-badge ${badgeCls}">${escapeHtml(res.feedback)}</span>
             ${diffHtml}
-            <div class="write-answer-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+            <div class="speak-row">
+              <div class="write-answer-he" dir="rtl">${escapeHtml(displayHe(word.hebrew))}</div>
+              ${renderSpeakButton(word.hebrew, { small: true })}
+            </div>
             ${word.transliteration ? `<div class="fc-translit">${escapeHtml(word.transliteration)}</div>` : ''}
             <div class="fc-badges">
               ${word.root ? `<span class="info-chip">Root: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
@@ -1882,6 +2122,7 @@
       ) : ''}
     `;
 
+    bindSpeakButtons(stage);
     if (!ws.checked) {
       const inp = document.getElementById('writeHebrewInput');
       if (inp) {
@@ -1929,6 +2170,220 @@
       if (requeueBtn) requeueBtn.addEventListener('click', () => handleWriteConfirm(1));
       const overrideBtn = document.getElementById('writeOverrideBtn');
       if (overrideBtn) overrideBtn.addEventListener('click', () => handleWriteConfirm(3));
+    }
+  }
+
+  function renderPronounceCard(stage, word, item) {
+    const ps = session.pronounceState || {
+      input: '',
+      checked: false,
+      result: null,
+      letterHints: 0,
+      showVowels: false,
+      showMeaning: false,
+      revealedBlank: false,
+    };
+    session.pronounceState = ps;
+
+    const srsPron = getSrs(word.id, 'pronounce');
+    const kindLabel = item.kind === 'requeue' ? 'Retry' : item.kind === 'new' ? 'New' : 'Review';
+    const kindCls = item.kind === 'requeue' ? 'status-due' : item.kind === 'new' ? 'status-new' : 'status-learning';
+
+    const pm = window.PronounceMatch;
+    const unpointed = unpointedHebrewPrompt(word);
+    const hasTranslit = hasPronunciation(word);
+    const hintObj = ps.letterHints > 0 && pm && hasTranslit ? pm.buildPronounceHint(word, ps.letterHints) : null;
+    const totalLetters = pm && hasTranslit ? pm.buildPronounceHint(word, 0).total : (word.transliteration || '').length;
+    const canRevealMore = ps.letterHints < totalLetters;
+    const vowelHint = pm && hasTranslit ? pm.buildVowelHint(word) : '';
+
+    let diffHtml = '';
+    if (ps.checked && ps.result && !ps.revealedBlank && !ps.result.isCorrect && ps.result.diff && ps.result.diff.length) {
+      diffHtml = `
+        <div class="write-diff-wrap">
+          <div class="write-diff-label">Your pronunciation check</div>
+          <div class="write-diff-strip is-ltr" dir="ltr">
+            ${ps.result.diff.map(op => {
+              if (op.status === 'ok') return `<span class="diff-ch ok">${escapeHtml(op.char)}</span>`;
+              if (op.status === 'wrong') return `<span class="diff-ch wrong" title="Typed ${escapeHtml(op.char)}, expected ${escapeHtml(op.expected || '')}">${escapeHtml(op.char)}</span><span class="diff-ch missing">${escapeHtml(op.expected || '')}</span>`;
+              if (op.status === 'missing') return `<span class="diff-ch missing" title="Missing sound">${escapeHtml(op.char)}</span>`;
+              return `<span class="diff-ch extra" title="Extra letter">${escapeHtml(op.char)}</span>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    const res = ps.result;
+    const suggested = suggestedPronounceRating(ps);
+    const badgeCls = !res ? '' : res.isCorrect ? 'ok' : 'err';
+
+    stage.innerHTML = `
+      <div class="write-card">
+        <div class="fc-meta">
+          <div class="fc-meta-left">
+            <span class="cat-pill ${catPillClass(word.category)}">${escapeHtml(word.category)}</span>
+            ${word.source ? `<span class="fc-source">${escapeHtml(word.source)}</span>` : ''}
+          </div>
+          <div class="fc-meta-left">
+            <span class="fc-dir-chip">HE → Sound · Pronounce</span>
+            <span class="fc-queue-tag ${kindCls}">${kindLabel}</span>
+          </div>
+        </div>
+
+        <div class="write-prompt-box">
+          <div class="quiz-dir-label">How do you pronounce this?</div>
+          <div class="pronounce-prompt-he" dir="rtl">${escapeHtml(unpointed)}</div>
+          <div class="pronounce-meaning-cue">${escapeHtml(word.english)}</div>
+          <div class="fc-badges" style="margin-top:8px">
+            ${word.pos ? `<span class="info-chip">${escapeHtml(word.pos)}</span>` : ''}
+            ${word.root ? `<span class="info-chip">שֹׁרֶשׁ: <strong dir="rtl">${escapeHtml(word.root)}</strong></span>` : ''}
+          </div>
+
+          ${!ps.checked && hasTranslit ? `
+            <div class="fc-hints">
+              ${vowelHint ? `<button type="button" class="hint-btn" id="pronVowelHintBtn">${ps.showVowels ? `Vowels: ${escapeHtml(vowelHint)}` : 'Vowel pattern hint'}</button>` : ''}
+              <button type="button" class="hint-btn" id="pronLetterHintBtn" ${canRevealMore ? '' : 'disabled'}>
+                ${ps.letterHints === 0 ? 'Reveal 1st letter' : canRevealMore ? `Next letter (${ps.letterHints}/${totalLetters})` : 'All letters shown'}
+              </button>
+            </div>
+            ${hintObj ? `<div class="pronounce-letter-mask" dir="ltr">${escapeHtml(hintObj.display)}</div>` : ''}
+          ` : ''}
+        </div>
+
+        ${!hasTranslit ? `
+          <div class="write-result-box">
+            <p class="setting-desc">This custom word doesn’t have a transliteration yet. Add one in Library → Edit to test pronunciation.</p>
+            <button type="button" class="btn btn-secondary" id="pronSkipBtn">Skip Word →</button>
+          </div>
+        ` : !ps.checked ? `
+          <form id="pronounceAnswerForm" class="write-form" autocomplete="off">
+            <input
+              type="text"
+              id="pronounceInput"
+              class="pronounce-input"
+              dir="ltr"
+              inputmode="text"
+              enterkeyhint="done"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="Type pronunciation (e.g. muchlat)…"
+              value="${escapeHtml(ps.input)}"
+            />
+            <div class="write-actions">
+              <button type="submit" class="btn btn-primary btn-lg" id="pronounceCheckBtn">Check Pronunciation</button>
+              <button type="button" class="btn btn-ghost" id="pronounceRevealBtn">Reveal Answer</button>
+            </div>
+          </form>
+        ` : `
+          <div class="write-result-box">
+            <span class="quiz-result-badge ${badgeCls}">${escapeHtml(res.feedback)}</span>
+            ${diffHtml}
+            <div class="speak-row">
+              <div class="write-answer-he" dir="rtl">${escapeHtml(word.hebrew)}</div>
+              ${renderSpeakButton(word.hebrew, { label: 'Listen' })}
+            </div>
+            <div class="fc-translit">${escapeHtml(word.transliteration)}</div>
+            ${word.exampleHe ? `
+              <div class="fc-example">
+                <div class="fc-ex-he" dir="rtl">${escapeHtml(word.exampleHe)}</div>
+                ${word.exampleEn ? `<div class="fc-ex-en">${escapeHtml(word.exampleEn)}</div>` : ''}
+              </div>
+            ` : ''}
+            ${word.note ? `<div class="fc-note"><strong>Note:</strong> ${escapeHtml(word.note)}</div>` : ''}
+          </div>
+        `}
+      </div>
+
+      ${ps.checked && hasTranslit ? (
+        res.isCorrect ? `
+          <div class="write-rate-bar">
+            <button type="button" class="rate-btn rate-hard ${suggested === 2 ? 'is-suggested' : ''}" data-pron-rate="2">
+              <span class="rate-label">Hard</span>
+              <span class="rate-int">${formatIntervalPreview(srsPron, 2)}</span>
+            </button>
+            <button type="button" class="rate-btn rate-good ${suggested === 3 ? 'is-suggested' : ''}" data-pron-rate="3">
+              <span class="rate-label">Good</span>
+              <span class="rate-int">${formatIntervalPreview(srsPron, 3)}</span>
+            </button>
+            <button type="button" class="rate-btn rate-easy ${suggested === 4 ? 'is-suggested' : ''}" data-pron-rate="4">
+              <span class="rate-label">Easy</span>
+              <span class="rate-int">${formatIntervalPreview(srsPron, 4)}</span>
+            </button>
+          </div>
+        ` : `
+          <div class="write-next-bar">
+            <button type="button" class="btn btn-primary btn-lg" id="pronRequeueBtn">Re-queue &amp; Next →</button>
+            ${!ps.revealedBlank ? `<button type="button" class="btn btn-ghost" id="pronOverrideBtn">Override: Mark Good</button>` : ''}
+          </div>
+        `
+      ) : ''}
+    `;
+
+    bindSpeakButtons(stage);
+
+    if (!hasTranslit) {
+      const skipBtn = document.getElementById('pronSkipBtn');
+      if (skipBtn) {
+        skipBtn.addEventListener('click', () => {
+          session.queue.shift();
+          session.completedCount += 1;
+          prepareCurrentItem();
+          renderStudyView();
+        });
+      }
+      return;
+    }
+
+    if (!ps.checked) {
+      const inp = document.getElementById('pronounceInput');
+      if (inp) {
+        inp.addEventListener('input', e => {
+          ps.input = e.target.value;
+        });
+        setTimeout(() => inp.focus(), 30);
+      }
+
+      const form = document.getElementById('pronounceAnswerForm');
+      if (form) {
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          handlePronounceSubmit(inp ? inp.value : ps.input);
+        });
+      }
+
+      const revealBtn = document.getElementById('pronounceRevealBtn');
+      if (revealBtn) {
+        revealBtn.addEventListener('click', () => handlePronounceSubmit(inp ? inp.value : ps.input, { reveal: true }));
+      }
+
+      const vowelBtn = document.getElementById('pronVowelHintBtn');
+      if (vowelBtn) {
+        vowelBtn.addEventListener('click', () => {
+          ps.showVowels = !ps.showVowels;
+          renderStudyView();
+        });
+      }
+
+      const letterBtn = document.getElementById('pronLetterHintBtn');
+      if (letterBtn) {
+        letterBtn.addEventListener('click', () => {
+          if (ps.letterHints < totalLetters) {
+            ps.letterHints += 1;
+            renderStudyView();
+          }
+        });
+      }
+    } else {
+      stage.querySelectorAll('[data-pron-rate]').forEach(btn => {
+        btn.addEventListener('click', () => handlePronounceConfirm(Number(btn.dataset.pronRate)));
+      });
+      const requeueBtn = document.getElementById('pronRequeueBtn');
+      if (requeueBtn) requeueBtn.addEventListener('click', () => handlePronounceConfirm(1));
+      const overrideBtn = document.getElementById('pronOverrideBtn');
+      if (overrideBtn) overrideBtn.addEventListener('click', () => handlePronounceConfirm(3));
     }
   }
 
@@ -2135,9 +2590,11 @@
 
   function renderLibraryRow(w) {
     const rSt = dirStatus(w.id, 'read');
+    const pSt = hasPronunciation(w) ? dirStatus(w.id, 'pronounce') : null;
     const wSt = dirStatus(w.id, 'write');
     const pinned = state.daily.plannedIds.includes(w.id) && !state.daily.introducedIds.includes(w.id);
     const rInt = formatWordInterval(w.id, 'read');
+    const pInt = pSt ? formatWordInterval(w.id, 'pronounce') : '';
     const wInt = formatWordInterval(w.id, 'write');
     const rootParts = extractShoreshParts(w.root);
     const rootHtml = rootParts.length
@@ -2163,10 +2620,12 @@
         <div class="lib-status-col">
           <div class="dual-dots">
             <span class="dir-pill st-${rSt}" title="Hebrew → English: ${rSt}${rInt ? ` (${rInt})` : ''}">Read${rSt === 'mastered' ? ' ✓' : rSt === 'due' ? ' !' : ''}</span>
+            ${pSt ? `<span class="dir-pill st-${pSt}" title="Pronunciation: ${pSt}${pInt ? ` (${pInt})` : ''}">Say${pSt === 'mastered' ? ' ✓' : pSt === 'due' ? ' !' : ''}</span>` : ''}
             <span class="dir-pill st-${wSt}" title="Write Hebrew: ${wSt}${wInt ? ` (${wInt})` : ''}">Write${wSt === 'mastered' ? ' ✓' : wSt === 'due' ? ' !' : ''}</span>
           </div>
         </div>
         <div class="lib-actions">
+          ${pSt ? `<button type="button" class="mini-action" data-act="pronounce" title="Practice pronunciation">🔊</button>` : ''}
           <button type="button" class="mini-action" data-act="write" title="Practice writing in Hebrew">✎</button>
           <button type="button" class="mini-action" data-act="pin" title="${pinned ? 'In today’s queue' : 'Pin to today’s queue'}">${pinned ? '★' : '☆'}</button>
           <button type="button" class="mini-action" data-act="edit" title="Edit word">Edit</button>
@@ -2189,6 +2648,8 @@
     if (cat !== 'all') list = list.filter(w => w.category === cat);
     if (statusFilter === 'needs-write') {
       list = list.filter(w => dirStatus(w.id, 'write') === 'new');
+    } else if (statusFilter === 'needs-pronounce') {
+      list = list.filter(w => hasPronunciation(w) && dirStatus(w.id, 'pronounce') === 'new');
     } else if (statusFilter !== 'all') {
       list = list.filter(w => wordStatus(w.id) === statusFilter);
     }
@@ -2221,7 +2682,11 @@
     } else if (sortBy === 'english') {
       list.sort((a, b) => (a.english || '').localeCompare(b.english || ''));
     } else if (sortBy === 'due') {
-      const nextDue = id => Math.min(getSrs(id, 'read')?.due || Infinity, getSrs(id, 'write')?.due || Infinity);
+      const nextDue = id => Math.min(
+        getSrs(id, 'read')?.due || Infinity,
+        getSrs(id, 'pronounce')?.due || Infinity,
+        getSrs(id, 'write')?.due || Infinity
+      );
       list.sort((a, b) => nextDue(a.id) - nextDue(b.id));
     } else if (sortBy === 'recent') {
       list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
@@ -2312,6 +2777,16 @@
 
     container.querySelectorAll('.lib-row').forEach(row => {
       const id = row.dataset.id;
+      const pronBtn = row.querySelector('[data-act="pronounce"]');
+      if (pronBtn) {
+        pronBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          startSession({
+            mode: 'pronounce',
+            customItems: [{ id, kind: dirStatus(id, 'pronounce') === 'new' ? 'new' : 'review', cardMode: 'pronounce', dir: 'pronounce' }],
+          });
+        });
+      }
       row.querySelector('[data-act="write"]').addEventListener('click', e => {
         e.stopPropagation();
         startSession({
@@ -2344,6 +2819,7 @@
           if (!state.deletedIds.includes(id)) state.deletedIds.push(id);
           delete state.srs[id];
           if (state.srsWrite) delete state.srsWrite[id];
+          if (state.srsPronounce) delete state.srsPronounce[id];
           state.daily.plannedIds = state.daily.plannedIds.filter(x => x !== id);
           state.daily.introducedIds = state.daily.introducedIds.filter(x => x !== id);
           saveState();
@@ -2982,6 +3458,10 @@
 
     // Today actions
     document.getElementById('startDailyBtn').addEventListener('click', () => startSession({ mode: 'daily' }));
+    const startPronounceBtn = document.getElementById('startPronounceBtn');
+    if (startPronounceBtn) {
+      startPronounceBtn.addEventListener('click', () => startSession({ mode: 'pronounce' }));
+    }
     const startWriteBtn = document.getElementById('startWriteBtn');
     if (startWriteBtn) {
       startWriteBtn.addEventListener('click', () => startSession({ mode: 'write' }));
@@ -3440,6 +3920,7 @@
       if (!confirm('Reset all spaced-repetition intervals, streak, and daily progress? Your custom words will be kept.')) return;
       state.srs = {};
       state.srsWrite = {};
+      state.srsPronounce = {};
       state.activity = {};
       state.daily = { date: todayKey(), plannedIds: [], introducedIds: [] };
       saveState({ isReset: true });
@@ -3521,6 +4002,15 @@
       if (activeView !== 'study' || !curItem) return;
       const curMode = activeCardMode(curItem);
 
+      if (e.key === 's' || e.key === 'S') {
+        const speakBtn = document.querySelector('#studyStage [data-speak-he]');
+        if (speakBtn) {
+          e.preventDefault();
+          speakBtn.click();
+          return;
+        }
+      }
+
       if (curMode === 'flashcard') {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
@@ -3533,6 +4023,15 @@
         } else if ((e.key === 'h' || e.key === 'H') && !session.flipped) {
           session.showRootHint = !session.showRootHint;
           renderStudyView();
+        }
+      } else if (curMode === 'pronounce') {
+        const ps = session.pronounceState;
+        if (!ps || !ps.checked) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handlePronounceConfirm(suggestedPronounceRating(ps));
+        } else if (ps.result?.isCorrect && ['2', '3', '4'].includes(e.key)) {
+          handlePronounceConfirm(Number(e.key));
         }
       } else if (curMode === 'write') {
         const ws = session.writeState;

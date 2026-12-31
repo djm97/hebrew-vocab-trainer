@@ -68,6 +68,7 @@
       words: state.words || [],
       srs: state.srs || {},
       srsWrite: state.srsWrite || {},
+      srsPronounce: state.srsPronounce || {},
       deletedIds: state.deletedIds || [],
       customCategories: state.customCategories || [],
       heardInbox: state.heardInbox || [],
@@ -263,6 +264,7 @@
 
     const mergedSrs = mergeSrsMaps(local.srs, remote.srs);
     const mergedSrsWrite = mergeSrsMaps(local.srsWrite, remote.srsWrite);
+    const mergedSrsPronounce = mergeSrsMaps(local.srsPronounce, remote.srsPronounce);
 
     // 4. Activity: union of dates, max reviews & newWords per day
     const mergedActivity = {};
@@ -286,9 +288,11 @@
       if (introducedSet.has(id)) return true;
       const rec = mergedSrs[id];
       const recW = mergedSrsWrite[id];
+      const recP = mergedSrsPronounce[id];
       // Don't keep words as unstarted planned if they were already reviewed on an earlier day
       if (rec && rec.lastReviewed && rec.introducedOn !== date) return false;
       if (recW && recW.lastReviewed && recW.introducedOn !== date) return false;
+      if (recP && recP.lastReviewed && recP.introducedOn !== date) return false;
       return true;
     };
     let mergedDaily;
@@ -323,6 +327,11 @@
           }
         }
         for (const [id, rec] of Object.entries(mergedSrsWrite)) {
+          if (rec && rec.introducedOn === date && validWordIds.has(id)) {
+            introducedSet.add(id);
+          }
+        }
+        for (const [id, rec] of Object.entries(mergedSrsPronounce)) {
           if (rec && rec.introducedOn === date && validWordIds.has(id)) {
             introducedSet.add(id);
           }
@@ -398,6 +407,7 @@
       words: mergedWords,
       srs: mergedSrs,
       srsWrite: mergedSrsWrite,
+      srsPronounce: mergedSrsPronounce,
       deletedIds: [...deletedSet],
       customCategories: mergedCustomCategories,
       heardInbox: mergedHeardInbox,
