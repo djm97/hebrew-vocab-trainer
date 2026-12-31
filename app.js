@@ -3,13 +3,22 @@
 
   const STORAGE_KEY = 'shalosh_bayom_v1';
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const ROLLOVER_HOUR = 4; // Anki-style 4:00 AM local daily rollover
   const MASTERED_INTERVAL_DAYS = 21;
 
   // ---------- Helpers ----------
-  function todayKey(offsetDays = 0) {
-    const d = new Date();
-    d.setHours(12, 0, 0, 0);
+  function studyDayStartMs(dateOrMs = Date.now(), offsetDays = 0) {
+    const d = new Date(dateOrMs);
+    if (d.getHours() < ROLLOVER_HOUR) {
+      d.setDate(d.getDate() - 1);
+    }
+    d.setHours(ROLLOVER_HOUR, 0, 0, 0);
     if (offsetDays) d.setDate(d.getDate() + offsetDays);
+    return d.getTime();
+  }
+
+  function todayKey(offsetDays = 0) {
+    const d = new Date(studyDayStartMs(Date.now(), offsetDays));
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
@@ -534,12 +543,26 @@
     return (state.srs || {})[wordId] || null;
   }
 
+  function isRecordDue(rec, now = Date.now()) {
+    if (!rec || !rec.lastReviewed) return false;
+    if (!rec.interval || rec.interval <= 0) {
+      // Intraday re-learning step (Again < 10m): exact timestamp
+      return rec.due <= now;
+    }
+    // Day-based interval (>= 1d): due once its target study day begins (4:00 AM local),
+    // and never due again on the same study day it was already reviewed.
+    const todayStart = studyDayStartMs(now, 0);
+    const dueDayStart = studyDayStartMs(rec.due, 0);
+    const lastRevDayStart = studyDayStartMs(rec.lastReviewed, 0);
+    return dueDayStart <= todayStart && lastRevDayStart < todayStart;
+  }
+
   function dirStatus(wordId, dir = 'read') {
     const rec = getSrs(wordId, dir);
     if (!rec || (rec.reps === 0 && !rec.lastReviewed)) return 'new';
-    const now = Date.now();
-    if (rec.interval >= MASTERED_INTERVAL_DAYS && rec.due > now) return 'mastered';
-    if (rec.due <= now) return 'due';
+    const dueNow = isRecordDue(rec);
+    if (rec.interval >= MASTERED_INTERVAL_DAYS && !dueNow) return 'mastered';
+    if (dueNow) return 'due';
     return 'learning';
   }
 
@@ -557,8 +580,7 @@
   function isDue(wordId, dir = 'any') {
     if (dir === 'read' || dir === 'write' || dir === 'pronounce') {
       if (dir === 'pronounce' && !hasPronunciation(wordById(wordId))) return false;
-      const rec = getSrs(wordId, dir);
-      return !!(rec && rec.lastReviewed && rec.due <= Date.now());
+      return isRecordDue(getSrs(wordId, dir));
     }
     return isDue(wordId, 'read') || isDue(wordId, 'write') || isDue(wordId, 'pronounce');
   }
@@ -618,7 +640,7 @@
       interval,
       ease,
       lapses,
-      due: now + interval * DAY_MS,
+      due: studyDayStartMs(now, interval),
       lastReviewed: now,
       introducedOn: rec.introducedOn || todayKey(),
     };
@@ -648,8 +670,8 @@
     }
     if (!rec || !rec.lastReviewed) return '';
     if (rec.interval === 0) return '< 10m';
-    const diffDays = Math.ceil((rec.due - Date.now()) / DAY_MS);
-    if (diffDays <= 0) return 'due now';
+    if (isRecordDue(rec)) return 'due now';
+    const diffDays = Math.max(1, Math.round((studyDayStartMs(rec.due, 0) - studyDayStartMs(Date.now(), 0)) / DAY_MS));
     if (diffDays === 1) return 'in 1d';
     if (diffDays < 30) return `in ${diffDays}d`;
     return `in ${Math.round(diffDays / 30)}mo`;
